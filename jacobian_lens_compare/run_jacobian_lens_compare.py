@@ -1,18 +1,35 @@
 """Compare the public Jacobian lens with this project's logit lens and ultimate attention lens.
 
-One generated continuation is read three ways:
+One generated continuation is read in the selected ways:
 
 - ``library``: the fitted Jacobian lens and its logit-lens baseline (``compute_slice``).
-  The interactive flag writes both pages. The static table is the unmasked logit lens
+  The interactive flag writes both pages. By default those pages keep every token,
+  including emoji and punctuation. ``--no-show_all_tokens`` restricts them to
+  letter-or-digit tokens. The static table is always the unmasked logit lens
   at the last prompt token.
 - ``logit``: the residual logit lens from ``logit_lens_improved``. Row 0 is the
   embedding. The last row is ``hidden_states[-1]``, which already includes the
   final RMSNorm, so that row is not normalized again.
-- ``attn``: ultimate attention-OV lens with gain. Each earlier residual row averages
-  the plain lens with every later 100% attention read (residual plus attention
-  output). The last row has no later block, so it is only the plain lens.
+- ``attn_gain``: ultimate attention-OV lens with gain. Each earlier residual row
+  averages the plain lens with every later 100% attention read of the residual
+  plus that attention output.
+- ``attn_nogain``: the same ultimate average, but each attention read is the
+  attention output alone.
+- ``attn_aggr_gain``: ultimate attention-OV lens with gain and aggregation.
+  Each earlier residual row adds every later attention output onto the source
+  residual, then applies one final-norm logit lens.
+- ``attn_aggr_nogain``: the same sum of later attention outputs, without the
+  source residual, then one final-norm logit lens.
 
+The last residual row has no later block. The average lenses reduce to the plain
+lens there. Aggregate gain is the residual alone. Aggregate no-gain uses the
+plain residual too, because an empty attention sum cannot be normalized.
 The library's layer 0 is the first block output, not the embedding.
+
+``--chat_template`` (default) wraps the prompt when the tokenizer has a chat
+template. ``--no-chat_template`` tokenizes the raw prompt. ``--enable_thinking``
+(default) is passed only when that template is applied. ``--no-enable_thinking``
+asks Qwen-style templates to close an empty think block before the answer.
 """
 
 from __future__ import annotations
@@ -58,7 +75,21 @@ from logit_lens_improved.run_logit_lens_improved import (
 
 LENS_REPO = "neuronpedia/jacobian-lens"
 LENS_REVISION = "qwen-n1000"
-LENS_CHOICES = ("library", "logit", "attn")
+LENS_CHOICES = (
+    "library",
+    "logit",
+    "attn_gain",
+    "attn_nogain",
+    "attn_aggr_gain",
+    "attn_aggr_nogain",
+)
+# name -> (gain, aggregate). Aggregate sums attention outputs before one lens.
+ATTN_LENSES = {
+    "attn_gain": (True, False),
+    "attn_nogain": (False, False),
+    "attn_aggr_gain": (True, True),
+    "attn_aggr_nogain": (False, True),
+}
 _HF_MODEL_NAME = re.compile(r'^hf_model_name:\s*"([^"]+)"\s*$', re.MULTILINE)
 
 
@@ -84,17 +115,49 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", type=str, required=True, help="Hugging Face model id.")
     parser.add_argument("--prompt", type=str, required=True, help="User prompt text.")
     parser.add_argument(
+        "--chat_template",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Wrap the prompt with the tokenizer chat template when one exists "
+            "(default: on). --no-chat_template tokenizes the raw prompt."
+        ),
+    )
+    parser.add_argument(
+        "--enable_thinking",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Pass enable_thinking to the chat template (default: on). "
+            "--no-enable_thinking asks Qwen-style templates to close an empty "
+            "think block before the answer. Ignored when the chat template is off."
+        ),
+    )
+    parser.add_argument(
         "--lenses",
         nargs="+",
         required=True,
         choices=LENS_CHOICES,
-        help="Up to three of: library, logit, attn.",
+        help=(
+            "Up to six of: library, logit, attn_gain, attn_nogain, "
+            "attn_aggr_gain, attn_aggr_nogain."
+        ),
     )
     parser.add_argument(
         "--interactive",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Write an interactive HTML page for each selected lens (default: on).",
+    )
+    parser.add_argument(
+        "--show_all_tokens",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "On the library interactive pages, keep emoji, punctuation, and other "
+            "non-letter tokens in the displayed top-k (default: on). "
+            "--no-show_all_tokens restricts that list to letter-or-digit tokens."
+        ),
     )
     parser.add_argument("--max_new_tokens", type=int, default=50)
     parser.add_argument("--top_k", type=int, default=5)
@@ -111,8 +174,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 def _validate_args(args: argparse.Namespace) -> None:
     if not args.lenses:
         raise ValueError("Pass at least one --lenses value.")
-    if len(args.lenses) > 3:
-        raise ValueError(f"--lenses accepts at most 3 values, got {args.lenses}.")
+    if len(args.lenses) > len(LENS_CHOICES):
+        raise ValueError(
+            f"--lenses accepts at most {len(LENS_CHOICES)} values, got {args.lenses}."
+        )
     if len(set(args.lenses)) != len(args.lenses):
         raise ValueError(f"--lenses values must be unique, got {args.lenses}.")
     if args.max_new_tokens < 1:
@@ -151,11 +216,19 @@ def _resolve_lens_file(model_name: str) -> str:
     return filename
 
 
-def _input_ids_from_prompt(tokenizer, prompt: str, device: torch.device) -> torch.Tensor:
-    if getattr(tokenizer, "chat_template", None):
+def _input_ids_from_prompt(
+    tokenizer,
+    prompt: str,
+    device: torch.device,
+    *,
+    use_chat_template: bool,
+    enable_thinking: bool,
+) -> torch.Tensor:
+    if use_chat_template and getattr(tokenizer, "chat_template", None):
         encoded = tokenizer.apply_chat_template(
             [{"role": "user", "content": prompt}],
             add_generation_prompt=True,
+            enable_thinking=enable_thinking,
             return_tensors="pt",
         )
         if hasattr(encoded, "input_ids"):
@@ -165,6 +238,8 @@ def _input_ids_from_prompt(tokenizer, prompt: str, device: torch.device) -> torc
         else:
             input_ids = encoded
     else:
+        if use_chat_template:
+            print("Tokenizer has no chat template; tokenizing the raw prompt.")
         input_ids = tokenizer(prompt, return_tensors="pt")["input_ids"]
     if input_ids.ndim != 2 or input_ids.shape[0] != 1:
         raise ValueError(f"Expected a single prompt batch, got shape {tuple(input_ids.shape)}.")
@@ -188,8 +263,23 @@ def _load_hf_model(model_name: str, device: torch.device):
     return tokenizer, model
 
 
-def _generate(model, tokenizer, prompt: str, max_new_tokens: int, device: torch.device):
-    input_ids = _input_ids_from_prompt(tokenizer, prompt, device)
+def _generate(
+    model,
+    tokenizer,
+    prompt: str,
+    max_new_tokens: int,
+    device: torch.device,
+    *,
+    use_chat_template: bool,
+    enable_thinking: bool,
+):
+    input_ids = _input_ids_from_prompt(
+        tokenizer,
+        prompt,
+        device,
+        use_chat_template=use_chat_template,
+        enable_thinking=enable_thinking,
+    )
     prompt_len = int(input_ids.shape[1])
     with torch.no_grad():
         sequences = model.generate(
@@ -514,8 +604,22 @@ def _ultimate_topk_positions(
     top_k: int,
     device: torch.device,
     params: dict,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Ultimate gain=True top-k. Full softmaxes are dropped after each position."""
+    specs: Sequence[tuple[bool, bool]],
+) -> dict[tuple[bool, bool], tuple[np.ndarray, np.ndarray]]:
+    """Ultimate top-k for each ``(gain, aggregate)`` setting.
+
+    Each block's attention output is computed once. Aggregate modes sum those
+    outputs in residual space and run one final-norm lens. Gain on includes the
+    source residual once; gain off reads the attention sum, and a row with no
+    later block uses the plain residual. Other modes softmax each read and
+    average those distributions with the plain lens. Full softmaxes are dropped
+    after each position.
+    """
+    if not specs:
+        raise ValueError("Pass at least one attention-lens setting.")
+    requested = tuple(dict.fromkeys((bool(gain), bool(aggregate)) for gain, aggregate in specs))
+    average_gains = tuple(dict.fromkeys(gain for gain, aggregate in requested if not aggregate))
+    aggregate_gains = tuple(dict.fromkeys(gain for gain, aggregate in requested if aggregate))
     n_rows = int(hidden.shape[0])
     n_blocks = int(params["n_blocks"])
     if n_rows != n_blocks + 1:
@@ -524,50 +628,94 @@ def _ultimate_topk_positions(
             f"last row post-norm), got {n_rows}."
         )
     arch = _attention_arch(lens_model, params)
-    top_ids = np.zeros((len(positions), n_rows, top_k), dtype=np.int64)
-    top_vals = np.zeros((len(positions), n_rows, top_k), dtype=np.float32)
+    results = {
+        spec: (
+            np.zeros((len(positions), n_rows, top_k), dtype=np.int64),
+            np.zeros((len(positions), n_rows, top_k), dtype=np.float32),
+        )
+        for spec in requested
+    }
     apply_norm_plain = torch.ones(n_rows, dtype=torch.bool, device=device)
     apply_norm_plain[-1] = False
     for out_idx, pos in enumerate(positions):
         hidden_t = torch.as_tensor(hidden[:, pos, :], dtype=torch.float32, device=device)
         with torch.no_grad():
-            total = _probs_from_hidden(
-                hidden_t,
-                w_u=params["w_u"],
-                b_u=params["b_u"],
-                norm_weight=params["norm_weight"],
-                norm_eps=params["norm_eps"],
-                softcap=params["softcap"],
-                apply_norm=apply_norm_plain,
-            )
-            count = torch.ones(n_rows, dtype=torch.float32, device=device)
+            totals: dict[bool, torch.Tensor] = {}
+            count: torch.Tensor | None = None
+            if average_gains:
+                plain = _probs_from_hidden(
+                    hidden_t,
+                    w_u=params["w_u"],
+                    b_u=params["b_u"],
+                    norm_weight=params["norm_weight"],
+                    norm_eps=params["norm_eps"],
+                    softcap=params["softcap"],
+                    apply_norm=apply_norm_plain,
+                )
+                totals = {gain: plain.clone() for gain in average_gains}
+                del plain
+                count = torch.ones(n_rows, dtype=torch.float32, device=device)
+            attn_sum = torch.zeros_like(hidden_t) if aggregate_gains else None
             for block_idx, layer in enumerate(lens_model.layers):
                 block = _ov_block(layer, block_idx, params, device)
                 try:
                     n_src = block_idx + 1
                     sources = hidden_t[:n_src]
                     attn_out = apply_attn_ov(sources, block, arch)
-                    ov_probs = _probs_from_hidden(
-                        sources + attn_out,
+                    if attn_sum is not None:
+                        attn_sum[:n_src] = attn_sum[:n_src] + attn_out
+                    if count is not None:
+                        for gain in average_gains:
+                            lens_input = sources + attn_out if gain else attn_out
+                            ov_probs = _probs_from_hidden(
+                                lens_input,
+                                w_u=params["w_u"],
+                                b_u=params["b_u"],
+                                norm_weight=params["norm_weight"],
+                                norm_eps=params["norm_eps"],
+                                softcap=params["softcap"],
+                                apply_norm=True,
+                            )
+                            totals[gain][:n_src] = totals[gain][:n_src] + ov_probs
+                            del lens_input, ov_probs
+                        count[:n_src] = count[:n_src] + 1
+                    del attn_out
+                finally:
+                    del block
+            if count is not None:
+                for gain in average_gains:
+                    average = totals[gain] / count[:, None]
+                    vals, ids = torch.topk(average, k=top_k, dim=-1)
+                    top_ids, top_vals = results[(gain, False)]
+                    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
+                    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
+                    del average, vals, ids
+            if attn_sum is not None:
+                for gain in aggregate_gains:
+                    if gain:
+                        lens_input = hidden_t + attn_sum
+                    else:
+                        lens_input = attn_sum.clone()
+                        lens_input[n_blocks:] = hidden_t[n_blocks:]
+                    probs = _probs_from_hidden(
+                        lens_input,
                         w_u=params["w_u"],
                         b_u=params["b_u"],
                         norm_weight=params["norm_weight"],
                         norm_eps=params["norm_eps"],
                         softcap=params["softcap"],
-                        apply_norm=True,
+                        apply_norm=apply_norm_plain,
                     )
-                    total[:n_src] = total[:n_src] + ov_probs
-                    count[:n_src] = count[:n_src] + 1
-                finally:
-                    del block
-            average = total / count[:, None]
-            vals, ids = torch.topk(average, k=top_k, dim=-1)
-        top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
-        top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
-        del hidden_t, total, count, average, vals, ids
+                    vals, ids = torch.topk(probs, k=top_k, dim=-1)
+                    top_ids, top_vals = results[(gain, True)]
+                    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
+                    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
+                    del lens_input, probs, vals, ids
+                del attn_sum
+        del hidden_t, totals, count
         if device.type == "cuda":
             torch.cuda.empty_cache()
-    return top_ids, top_vals
+    return results
 
 
 def _slice_from_topk(
@@ -736,43 +884,87 @@ def _run_own_lenses(
                 description=OWN_INDEXING,
             )
 
-    if "attn" in selected:
-        top_ids, top_vals = _ultimate_topk_positions(
-            lens_model, hidden, positions, args.top_k, device, params
+    chosen = [name for name in ATTN_LENSES if name in selected]
+    if chosen:
+        computed = _ultimate_topk_positions(
+            lens_model,
+            hidden,
+            positions,
+            args.top_k,
+            device,
+            params,
+            [ATTN_LENSES[name] for name in chosen],
         )
         local = positions.index(prompt_pos)
-        note = (
-            "ultimate=True and gain=True. Each row averages the plain logit lens "
-            "with every later attention read of that residual (pre-norm, V, repeat "
-            "KV heads, O, optional Gemma post-attention norm, then the residual plus "
-            "that output). The last row has no later block."
-        )
-        _write_table_pair(
-            table_dir,
-            "attn_ultimate_last_prompt",
-            tokenizer,
-            labels,
-            top_ids[local],
-            top_vals[local],
-            _own_table_payload(
-                "attn_ultimate_gain",
+        vocab_size = int(params["w_u"].shape[0])
+        for name in chosen:
+            gain, aggregate = ATTN_LENSES[name]
+            top_ids, top_vals = computed[(gain, aggregate)]
+            if aggregate and gain:
+                stem = "attn_ultimate_aggr_gain_last_prompt"
+                page_name = "attn_ultimate_aggr_gain.html"
+                title = "Project ultimate attention lens (aggregate, gain)"
+                note = (
+                    "ultimate=True, gain=True, and aggregate=True. Each row sums every later "
+                    "attention read (pre-norm, V, repeat KV heads, O, optional Gemma "
+                    "post-attention norm) onto the source residual, then applies one "
+                    "final-norm logit lens. The last row has no later block."
+                )
+            elif aggregate:
+                stem = "attn_ultimate_aggr_nogain_last_prompt"
+                page_name = "attn_ultimate_aggr_nogain.html"
+                title = "Project ultimate attention lens (aggregate, no gain)"
+                note = (
+                    "ultimate=True, gain=False, and aggregate=True. Each row sums every later "
+                    "attention output and applies one final-norm logit lens. The last row has "
+                    "no later block, so it uses the plain residual."
+                )
+            elif gain:
+                stem = "attn_ultimate_gain_last_prompt"
+                page_name = "attn_ultimate_gain.html"
+                title = "Project ultimate attention lens (gain)"
+                note = (
+                    "ultimate=True, gain=True, and aggregate=False. Each row averages the plain "
+                    "logit lens with every later attention read of that residual (pre-norm, V, "
+                    "repeat KV heads, O, optional Gemma post-attention norm, then the residual "
+                    "plus that output). The last row has no later block."
+                )
+            else:
+                stem = "attn_ultimate_nogain_last_prompt"
+                page_name = "attn_ultimate_nogain.html"
+                title = "Project ultimate attention lens (no gain)"
+                note = (
+                    "ultimate=True, gain=False, and aggregate=False. Each row averages the plain "
+                    "logit lens with every later attention read of that residual (pre-norm, V, "
+                    "repeat KV heads, O, optional Gemma post-attention norm, then the attention "
+                    "output alone). The last row has no later block."
+                )
+            _write_table_pair(
+                table_dir,
+                stem,
                 tokenizer,
                 labels,
                 top_ids[local],
                 top_vals[local],
-                prompt_pos,
-                n_rows,
-                {"ultimate": True, "gain": True, "note": note},
-            ),
-        )
-        if args.interactive:
-            _write_page(
-                page_dir / "attn_ultimate.html",
-                _slice_from_topk(tokenizer, full_ids.tolist(), top_ids, top_vals, int(params["w_u"].shape[0])),
-                full_text,
-                title="Project ultimate attention lens (gain)",
-                description=OWN_INDEXING + " " + note,
+                _own_table_payload(
+                    name,
+                    tokenizer,
+                    labels,
+                    top_ids[local],
+                    top_vals[local],
+                    prompt_pos,
+                    n_rows,
+                    {"ultimate": True, "gain": gain, "aggregate": aggregate, "note": note},
+                ),
             )
+            if args.interactive:
+                _write_page(
+                    page_dir / page_name,
+                    _slice_from_topk(tokenizer, full_ids.tolist(), top_ids, top_vals, vocab_size),
+                    full_text,
+                    title=title,
+                    description=OWN_INDEXING + " " + note,
+                )
 
 
 def _last_prompt_index(lens_model, prompt_text: str, full_text: str, max_seq_len: int, fallback: int) -> int:
@@ -901,9 +1093,15 @@ def _run_library(
             "Layer i is block i, not the embedding. The unembed applies the final RMSNorm."
         ),
     }
+    mask_display = not args.show_all_tokens
     slices = {
         "library_j_lens.html": compute_slice(
-            lens_model, lens, full_text, top_n=args.top_k, max_seq_len=max_seq_len, mask_display=True
+            lens_model,
+            lens,
+            full_text,
+            top_n=args.top_k,
+            max_seq_len=max_seq_len,
+            mask_display=mask_display,
         ),
         "library_logit_lens.html": compute_slice(
             lens_model,
@@ -911,7 +1109,7 @@ def _run_library(
             full_text,
             top_n=args.top_k,
             max_seq_len=max_seq_len,
-            mask_display=True,
+            mask_display=mask_display,
         ),
     }
     for name, slice_data in slices.items():
@@ -935,7 +1133,13 @@ def main() -> None:
     print(f"Lens file: {LENS_REPO}@{LENS_REVISION}:{lens_filename}")
     tokenizer, hf_model = _load_hf_model(args.model, device)
     _prompt_ids, full_ids, prompt_len = _generate(
-        hf_model, tokenizer, args.prompt, args.max_new_tokens, device
+        hf_model,
+        tokenizer,
+        args.prompt,
+        args.max_new_tokens,
+        device,
+        use_chat_template=bool(args.chat_template),
+        enable_thinking=bool(args.enable_thinking),
     )
     prompt_text = tokenizer.decode(full_ids[:prompt_len], skip_special_tokens=False)
     full_text = tokenizer.decode(full_ids, skip_special_tokens=False)
@@ -949,7 +1153,7 @@ def main() -> None:
     (run_dir / "generation.txt").write_text(full_text, encoding="utf-8")
 
     selected = set(args.lenses)
-    if "logit" in selected or "attn" in selected:
+    if "logit" in selected or any(name in selected for name in ATTN_LENSES):
         _run_own_lenses(
             args, lens_model, tokenizer, full_ids, prompt_len, full_text, device, table_dir, page_dir
         )
@@ -972,6 +1176,9 @@ def main() -> None:
         "prompt": args.prompt,
         "lenses": list(args.lenses),
         "interactive": bool(args.interactive),
+        "show_all_tokens": bool(args.show_all_tokens),
+        "chat_template": bool(args.chat_template),
+        "enable_thinking": bool(args.enable_thinking),
         "max_new_tokens": args.max_new_tokens,
         "top_k": args.top_k,
         "device": args.device,

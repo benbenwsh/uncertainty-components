@@ -152,6 +152,11 @@ dependencies:
   - tbb=2021.8.0=hdb19cb5_0
   - text-unidecode=1.3=pyhd3eb1b0_0
   - tk=8.6.12=h1ccaba5_0
+  # Conda torchaudio 2.1.1 / torchvision 0.16.1 are superseded by the pip pins
+  # below. Their .so files were built for pytorch 2.1 (pre-C++11 std::string ABI)
+  # and fail to load against pip torch 2.13 (undefined torch::autograd::Node::name()).
+  # Transformers imports torchaudio while loading Qwen3.5, so the stale build
+  # crashes model load. Pip overwrites these after the conda solve.
   - torchaudio=2.1.1=py311_cu118
   - torchtriton=2.1.0=py311
   - torchvision=0.16.1=py311_cu118
@@ -264,7 +269,8 @@ dependencies:
     - python-json-logger==2.0.7
     - pyzmq==25.1.1
     - referencing==0.30.2
-    - regex==2023.10.3
+    # transformers 5.20.1 requires regex>=2025.10.22.
+    - regex==2026.9.29
     - rfc3339-validator==0.1.4
     - rfc3986-validator==0.1.1
     - rpds-py==0.10.6
@@ -286,8 +292,14 @@ dependencies:
     - threadpoolctl==3.2.0
     - tiktoken==0.5.2
     - tinycss2==1.2.1
-    - tokenizers==0.22.2
+    # transformers 5.20.1 requires tokenizers>=0.23.1,<0.24.
+    - tokenizers==0.23.3
     - torch==2.13.0
+    # Must match the pip torch above. torchaudio has no 2.13 release; 2.11.1
+    # (CUDA 13.x, requires torch>=2.11) loads against torch 2.13. torchvision
+    # 0.28.0 is the build paired with torch 2.13.0+cu130.
+    - torchaudio==2.11.1
+    - torchvision==0.28.0
     - torchmetrics==1.2.1
     - triton==3.7.1
     - tornado==6.3.3
@@ -295,14 +307,17 @@ dependencies:
     - traitlets==5.11.2
     # Pin fsspec: >=2023.10 breaks datasets 2.12 (LocalFileSystem protocol tuple vs string).
     - fsspec==2023.9.2
-    # huggingface_hub is installed transitively via conda `datasets` (needs >=0.30 for transformers 4.51+).
+    # transformers 5.20.1 requires huggingface-hub>=1.31.0,<3.0. Pin 1.31.0 so this
+    # stays compatible with fsspec==2023.9.2; huggingface-hub 2.x requires httpx2.
+    # datasets 2.12 was built against huggingface-hub 0.x and may break after this.
     # TransformerLens 3.0 (layerwise/tokenwise ablation scripts) requires torch>=2.6, transformers>=4.56.
     # Gemma 3 (google/gemma-3-12b-it) requires transformer-lens>=3.0 and transformers>=4.50.
     # Qwen3 (ans_gen/generate_answers_h5.py) requires transformers>=4.51.0.
+    - huggingface-hub==1.31.0
     - transformer-lens==3.0.0
     - transformers==5.20.1
     # Jacobian lens (https://github.com/anthropics/jacobian-lens), commit 581d398.
-    # Requires transformers>=5.5. A normal install also upgrades huggingface_hub to 2.x.
+    # Requires transformers>=5.5. huggingface-hub is pinned above so this does not jump to 2.x.
     - jlens @ git+https://github.com/anthropics/jacobian-lens.git@581d398613e5602a5af361e1c34d3a92ea82ba8e
     - transformers-stream-generator==0.0.5
     - uri-template==1.3.0

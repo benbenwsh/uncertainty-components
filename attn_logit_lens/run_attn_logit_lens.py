@@ -13,9 +13,14 @@ residual after block k - 1):
   output alone.
 
 Means are averaged in residual space first, matching the improved logit lens.
-With ``--ultimate`` (default), each residual row also averages the full softmax
-of the plain lens and every later attention read. ``--ultimate_detailed`` keeps
-the per-attention tables as well.
+With ``--ultimate`` (default), each residual row also reports an ultimate lens.
+``--aggregate`` (default, and only used when ultimate is on) adds every later
+attention output in residual space, then runs one final-norm logit lens. With
+``--gain`` the source residual is included once; with ``--no-gain`` the lens
+reads the sum of those attention outputs. A row with no later block uses the
+plain residual. ``--no-aggregate`` instead averages the full softmax of the
+plain lens and every later attention read. ``--ultimate_detailed`` keeps the
+per-attention tables as well.
 Probabilities in this script's tables are percentages rounded to 2 decimal places.
 """
 
@@ -465,6 +470,35 @@ def logit_lens_topk(
         top_vals[start:end] = vals_chunk
         del hidden_t, probs
     return top_ids, top_vals
+
+
+def attention_outputs(
+    hidden: np.ndarray,
+    block: AttnOVBlock,
+    arch: ModelArch,
+    device: torch.device,
+) -> tuple[np.ndarray, np.ndarray]:
+    """100% OV attention output and its L2 norm for ``hidden`` ``[N, H]``.
+
+    The output is the attention residual delta, before the source residual is
+    added and before the final RMSNorm.
+    """
+    if hidden.ndim != 2:
+        raise ValueError(f"attention_outputs expected [N, H], got {hidden.shape}.")
+    n_rows = int(hidden.shape[0])
+    hidden_dim = int(hidden.shape[1])
+    outputs = np.zeros((n_rows, hidden_dim), dtype=np.float32)
+    l2_norms = np.zeros((n_rows,), dtype=np.float32)
+    for start in range(0, n_rows, LENS_ROW_CHUNK):
+        end = min(start + LENS_ROW_CHUNK, n_rows)
+        hidden_t = torch.as_tensor(hidden[start:end], dtype=torch.float32, device=device)
+        with torch.no_grad():
+            attn_out = apply_attn_ov(hidden_t, block, arch)
+            norm_chunk = torch.linalg.vector_norm(attn_out, ord=2, dim=-1)
+        outputs[start:end] = attn_out.detach().cpu().numpy().astype(np.float32, copy=False)
+        l2_norms[start:end] = norm_chunk.detach().cpu().numpy().astype(np.float32, copy=False)
+        del hidden_t, attn_out, norm_chunk
+    return outputs, l2_norms
 
 
 def ov_logit_lens_topk(
@@ -1093,6 +1127,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "layer tables and summary. Ignored when --ultimate is off."
         ),
     )
+    parser.add_argument(
+        "--aggregate",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "If true (default) together with --ultimate, sum every later attention "
+            "output in residual space and run one final-norm logit lens. With "
+            "--gain the source residual is added once; with --no-gain the lens "
+            "reads the attention sum. If false (--no-aggregate), the ultimate "
+            "lens averages one softmax per read. Ignored when --ultimate is off."
+        ),
+    )
     return parser
 
 
@@ -1299,6 +1345,8 @@ def _run_lenses(
     *,
     gain: bool,
     ultimate: bool,
+    aggregate: bool,
+    block_tables: bool,
 ) -> tuple[
     np.ndarray,
     np.ndarray,
@@ -1309,7 +1357,13 @@ def _run_lenses(
     np.ndarray | None,
     np.ndarray | None,
 ]:
-    """Return plain ids/vals/l2, per-block ids/vals/l2, and optional ultimate top-k."""
+    """Return plain ids/vals/l2, per-block ids/vals/l2, and optional ultimate top-k.
+
+    ``aggregate`` applies only when ``ultimate`` is true. It sums later attention
+    outputs in residual space and runs one logit lens. Otherwise the ultimate
+    result averages one softmax per read. ``block_tables`` stores the per-block
+    top-k; the softmax-average path still reads every block when tables are off.
+    """
     if not jobs:
         raise ValueError("No residual vectors to lens.")
     n_jobs = len(jobs)
@@ -1321,17 +1375,36 @@ def _run_lenses(
                 f"Job {job.label} shape {job.hidden.shape} != {(n_layers, hidden_dim)}."
             )
 
+    use_aggregate = bool(ultimate and aggregate)
+    if use_aggregate and n_layers != arch.n_blocks + 1:
+        raise ValueError(
+            f"Aggregate ultimate expects {arch.n_blocks + 1} residual rows, got {n_layers}."
+        )
+
     print(f"Plain logit lens on {n_jobs * n_layers} residual rows.")
     vocab = int(w_u.shape[0])
     ultimate_sum: np.ndarray | None = None
     ultimate_count: np.ndarray | None = None
-    if ultimate:
+    hidden_all: np.ndarray | None = None
+    attn_acc: np.ndarray | None = None
+    if use_aggregate:
+        hidden_all = np.stack([job.hidden for job in jobs], axis=0)
+        attn_acc = np.zeros((n_jobs, n_layers, hidden_dim), dtype=np.float32)
+        print(
+            "Accumulating ultimate attention outputs "
+            f"({n_jobs} positions x {n_layers} layers x {hidden_dim} hidden)."
+        )
+        plain_batch = hidden_all.reshape(n_jobs * n_layers, hidden_dim)
+    elif ultimate:
         ultimate_sum = np.zeros((n_jobs, n_layers, vocab), dtype=np.float32)
         ultimate_count = np.zeros((n_jobs, n_layers), dtype=np.int32)
         print(
             "Accumulating ultimate softmax "
             f"({n_jobs} positions x {n_layers} layers x {vocab} vocab)."
         )
+        plain_batch = np.stack([job.hidden for job in jobs], axis=0).reshape(n_jobs * n_layers, hidden_dim)
+    else:
+        plain_batch = np.stack([job.hidden for job in jobs], axis=0).reshape(n_jobs * n_layers, hidden_dim)
 
     def _scatter_plain(start: int, probs: np.ndarray) -> None:
         assert ultimate_sum is not None and ultimate_count is not None
@@ -1339,7 +1412,6 @@ def _run_lenses(
         ultimate_sum.reshape(-1, vocab)[start:end] += probs
         ultimate_count.reshape(-1)[start:end] += 1
 
-    plain_batch = np.stack([job.hidden for job in jobs], axis=0).reshape(n_jobs * n_layers, hidden_dim)
     # Row -1 of each residual is the post-final-norm hidden state from generate().
     norm_rows = np.ones((n_jobs, n_layers), dtype=bool)
     norm_rows[:, -1] = False
@@ -1352,7 +1424,7 @@ def _run_lenses(
         norm_weight=norm_weight,
         norm_eps=norm_eps,
         softcap=softcap,
-        scatter=_scatter_plain if ultimate else None,
+        scatter=_scatter_plain if ultimate_sum is not None else None,
         norm_rows=norm_rows.reshape(-1),
     )
     plain_l2 = np.linalg.norm(plain_batch, axis=-1).astype(np.float32, copy=False)
@@ -1375,39 +1447,92 @@ def _run_lenses(
                 ultimate_sum[job, source] += probs[local]
                 ultimate_count[job, source] += 1
 
-        source_batch = np.stack(
-            [job.hidden[:n_sources] for job in jobs], axis=0
-        ).reshape(n_jobs * n_sources, hidden_dim)
+        if hidden_all is not None:
+            source_batch = np.ascontiguousarray(hidden_all[:, :n_sources]).reshape(
+                n_jobs * n_sources, hidden_dim
+            )
+        else:
+            source_batch = np.stack(
+                [job.hidden[:n_sources] for job in jobs], axis=0
+            ).reshape(n_jobs * n_sources, hidden_dim)
         block = load_attn_ov_block(
             weight_map, arch, block_idx, device=device, norm_eps=norm_eps
         )
         try:
-            ids, vals, l2s = ov_logit_lens_topk(
-                source_batch,
-                block,
-                arch,
-                top_k=top_k,
-                device=device,
-                w_u=w_u,
-                b_u=b_u,
-                norm_weight=norm_weight,
-                norm_eps=norm_eps,
-                softcap=softcap,
-                gain=gain,
-                scatter=_scatter_block if ultimate else None,
-            )
+            if use_aggregate:
+                attn_out, l2s = attention_outputs(source_batch, block, arch, device)
+                assert attn_acc is not None
+                attn_acc[:, :n_sources] += attn_out.reshape(n_jobs, n_sources, hidden_dim)
+                if block_tables:
+                    lens_input = source_batch + attn_out if gain else attn_out
+                    ids, vals = logit_lens_topk(
+                        lens_input,
+                        top_k=top_k,
+                        device=device,
+                        w_u=w_u,
+                        b_u=b_u,
+                        norm_weight=norm_weight,
+                        norm_eps=norm_eps,
+                        softcap=softcap,
+                    )
+                    block_ids.append(ids.reshape(n_jobs, n_sources, top_k))
+                    block_vals.append(vals.reshape(n_jobs, n_sources, top_k))
+                    block_l2s.append(l2s.reshape(n_jobs, n_sources))
+                    del lens_input, ids, vals
+                del attn_out, l2s
+            else:
+                ids, vals, l2s = ov_logit_lens_topk(
+                    source_batch,
+                    block,
+                    arch,
+                    top_k=top_k,
+                    device=device,
+                    w_u=w_u,
+                    b_u=b_u,
+                    norm_weight=norm_weight,
+                    norm_eps=norm_eps,
+                    softcap=softcap,
+                    gain=gain,
+                    scatter=_scatter_block if ultimate_sum is not None else None,
+                )
+                block_ids.append(ids.reshape(n_jobs, n_sources, top_k))
+                block_vals.append(vals.reshape(n_jobs, n_sources, top_k))
+                block_l2s.append(l2s.reshape(n_jobs, n_sources))
+                del ids, vals, l2s
         finally:
             del block
             if device.type == "cuda":
                 torch.cuda.empty_cache()
-        block_ids.append(ids.reshape(n_jobs, n_sources, top_k))
-        block_vals.append(vals.reshape(n_jobs, n_sources, top_k))
-        block_l2s.append(l2s.reshape(n_jobs, n_sources))
-        del source_batch, ids, vals, l2s
+        del source_batch
 
     ultimate_ids: np.ndarray | None = None
     ultimate_vals: np.ndarray | None = None
-    if ultimate_sum is not None and ultimate_count is not None:
+    if use_aggregate:
+        assert hidden_all is not None and attn_acc is not None
+        if gain:
+            lens_input = hidden_all + attn_acc
+            read = "the source residual plus every later attention output"
+        else:
+            lens_input = np.array(attn_acc, copy=True)
+            if arch.n_blocks < n_layers:
+                lens_input[:, arch.n_blocks :] = hidden_all[:, arch.n_blocks :]
+            read = "the sum of later attention outputs"
+        print(f"Ultimate aggregate lens on {n_jobs * n_layers} residual rows ({read}).")
+        flat_ids, flat_vals = logit_lens_topk(
+            np.ascontiguousarray(lens_input).reshape(n_jobs * n_layers, hidden_dim),
+            top_k=top_k,
+            device=device,
+            w_u=w_u,
+            b_u=b_u,
+            norm_weight=norm_weight,
+            norm_eps=norm_eps,
+            softcap=softcap,
+            norm_rows=norm_rows.reshape(-1),
+        )
+        ultimate_ids = flat_ids.reshape(n_jobs, n_layers, top_k)
+        ultimate_vals = flat_vals.reshape(n_jobs, n_layers, top_k)
+        del lens_input, attn_acc, hidden_all, flat_ids, flat_vals
+    elif ultimate_sum is not None and ultimate_count is not None:
         if int(ultimate_count.min()) < 1:
             raise ValueError("Ultimate softmax count is zero for at least one residual row.")
         ultimate_sum /= ultimate_count.astype(np.float32)[:, :, None]
@@ -1427,6 +1552,24 @@ def _run_lenses(
         block_l2s,
         ultimate_ids,
         ultimate_vals,
+    )
+
+
+def _ultimate_config_line(args: argparse.Namespace) -> str:
+    if not args.ultimate:
+        return "Ultimate lens is off."
+    if args.aggregate:
+        if args.gain:
+            return (
+                "Ultimate lens sums every later attention output onto the source residual, "
+                "then applies one final-norm logit lens. Rows with no later block are the plain residual."
+            )
+        return (
+            "Ultimate lens sums every later attention output and applies one final-norm logit lens. "
+            "Rows with no later block use the plain residual."
+        )
+    return (
+        "Ultimate lens averages the full softmax of the plain lens and every later attention read."
     )
 
 
@@ -1462,6 +1605,7 @@ def _write_config_txt(
         f"high_conf_threshold: {args.high_conf_threshold}",
         f"gain: {args.gain}",
         f"ultimate: {args.ultimate}",
+        f"aggregate: {args.aggregate}",
         f"ultimate_detailed: {args.ultimate_detailed}",
         f"Valid examples: {corpus.valid_examples}",
         f"Total token positions: {len(corpus.token_labels)}",
@@ -1481,11 +1625,7 @@ def _write_config_txt(
             else "Lens input for attn rows is the attention output alone."
         ),
         "Probabilities are percentages rounded to 2 decimal places.",
-        (
-            "Ultimate lens averages the full softmax of the plain lens and every later attention read."
-            if args.ultimate
-            else "Ultimate lens is off."
-        ),
+        _ultimate_config_line(args),
         f"Vocab size: {vocab_size}",
         f"Elapsed seconds: {elapsed_seconds:.2f}",
     ]
@@ -1524,6 +1664,11 @@ def main() -> None:
             file=sys.stderr,
         )
         args.ultimate_detailed = False
+    if not args.ultimate and any(arg in ("--aggregate", "--no-aggregate") for arg in sys.argv):
+        print(
+            "Warning: ignoring --aggregate because --ultimate is off.",
+            file=sys.stderr,
+        )
     if bool(args.linguistic_confidence_prompt) and bool(args.l_vs_un):
         configure_prefix_tokens_for_model(args.model_name_or_path)
     token_labels = _canonical_token_labels(
@@ -1613,6 +1758,7 @@ def main() -> None:
             ex_dir = examples_dir / f"example_{i + 1}"
             jobs.extend(_jobs_for_store(store, ex_dir, token_labels))
 
+    write_attention_details = (not args.ultimate) or bool(args.ultimate_detailed)
     plain_ids, plain_vals, plain_l2, block_ids, block_vals, block_l2s, ultimate_ids, ultimate_vals = _run_lenses(
         jobs,
         arch,
@@ -1626,9 +1772,9 @@ def main() -> None:
         softcap=softcap,
         gain=bool(args.gain),
         ultimate=bool(args.ultimate),
+        aggregate=bool(args.aggregate),
+        block_tables=write_attention_details,
     )
-
-    write_attention_details = (not args.ultimate) or bool(args.ultimate_detailed)
     for job_idx, job in enumerate(tqdm(jobs, desc="Writing tables")):
         write_position_outputs(
             job.out_dir,
