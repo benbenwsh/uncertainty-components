@@ -367,12 +367,16 @@ def apply_attn_ov(
     hidden: torch.Tensor,
     block: AttnOVBlock,
     arch: ModelArch,
+    *,
+    skip_rms: bool = False,
 ) -> torch.Tensor:
     """100% self-attention OV: pre-norm, V, repeat KV heads, O, optional post-norm.
 
     ``hidden`` is ``[N, H]`` or ``[H]``. Q, K, RoPE, and QK-norm are unused because
     every query head attends only to this vector. The returned tensor is the
-    attention output, not the residual plus that output.
+    attention output, not the residual plus that output. ``skip_rms`` leaves out
+    the block pre-norm and the optional post-attention norm, so the map is
+    ``W_O W_V`` plus the existing biases.
     """
     squeeze = hidden.ndim == 1
     if squeeze:
@@ -380,15 +384,15 @@ def apply_attn_ov(
     if hidden.ndim != 2:
         raise ValueError(f"apply_attn_ov expected rank 1 or 2, got {hidden.ndim}.")
 
-    normed = _apply_rmsnorm(hidden, block.input_norm, block.norm_eps)
-    values = F.linear(normed, block.v_weight, block.v_bias)
+    values_in = hidden if skip_rms else _apply_rmsnorm(hidden, block.input_norm, block.norm_eps)
+    values = F.linear(values_in, block.v_weight, block.v_bias)
     values = values.view(values.shape[0], arch.n_kv_heads, arch.head_dim)
     n_rep = arch.n_query_heads // arch.n_kv_heads
     if n_rep != 1:
         values = values.repeat_interleave(n_rep, dim=1)
     values = values.reshape(values.shape[0], arch.n_query_heads * arch.head_dim)
     out = F.linear(values, block.o_weight, block.o_bias)
-    if block.post_attn_norm is not None:
+    if block.post_attn_norm is not None and not skip_rms:
         out = _apply_rmsnorm(out, block.post_attn_norm, block.norm_eps)
     if squeeze:
         return out.squeeze(0)

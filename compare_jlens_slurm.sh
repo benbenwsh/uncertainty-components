@@ -15,11 +15,7 @@ source /vol/cuda/13.0.0/setup.sh
 /usr/bin/nvidia-smi
 uptime
 
-# Qwen/Qwen3.5-4B has a fitted lens in neuronpedia/jacobian-lens@qwen-n1000
-# (folder qwen3.5-4b; the script matches the Hub id, not the folder name).
-# Mistral-7B-Instruct-v0.1 and Qwen2.5-32B-Instruct are not in that repo.
-#
-# Other prompts worth swapping in (one --prompt at a time):
+# Prompts:
 # --prompt "Fact: The capital of Japan is Tokyo.
 # Fact: The currency used in the country shaped like a boot is"
 # --prompt "Here's a function I wrote:
@@ -89,10 +85,12 @@ Fact: The currency used in the country shaped like a boot is
 EOF
 )
 python3 ./jacobian_lens_compare/run_jacobian_lens_compare.py \
-  --model Qwen/Qwen3-8B \
+  --model google/gemma-3-12b-it \
   --prompt "$PROMPT" \
-  --lenses library logit attn_gain attn_nogain \
+  --lenses library_jacobian logit attn_gain attn_nogain attn_aggr_gain attn_aggr_nogain attn_aggr_ov \
   --max_new_tokens 75 \
   --top_k 10 \
   --no-enable_thinking \
   --device cuda:0
+
+  # --lenses library_jacobian logit attn_gain attn_aggr_gain attn_aggr_ov \

@@ -2,11 +2,14 @@
 
 One generated continuation is read in the selected ways:
 
-- ``library``: the fitted Jacobian lens and its logit-lens baseline (``compute_slice``).
-  The interactive flag writes both pages. By default those pages keep every token,
-  including emoji and punctuation. ``--no-show_all_tokens`` restricts them to
-  letter-or-digit tokens. The static table is always the unmasked logit lens
-  at the last prompt token.
+- ``library_jacobian``: the fitted Jacobian lens (``compute_slice``). The
+  interactive flag writes ``library_j_lens.html``. By default that page keeps
+  every token, including emoji and punctuation. ``--no-show_all_tokens``
+  restricts it to letter-or-digit tokens. There is no static table.
+- ``library_logit``: the library logit-lens baseline (Jacobian transport
+  disabled). The interactive flag writes ``library_logit_lens.html``, with the
+  same token filter as ``library_jacobian``. The static table is always the
+  unmasked logit lens at the last prompt token.
 - ``logit``: the residual logit lens from ``logit_lens_improved``. Row 0 is the
   embedding. The last row is ``hidden_states[-1]``, which already includes the
   final RMSNorm, so that row is not normalized again.
@@ -20,27 +23,40 @@ One generated continuation is read in the selected ways:
   residual, then applies one final-norm logit lens.
 - ``attn_aggr_nogain``: the same sum of later attention outputs, without the
   source residual, then one final-norm logit lens.
+- ``attn_aggr_rms``: that no-gain sum plus the residual divided by its RMS,
+  with no learned gain, then one final-norm logit lens. The last row is only
+  that unit-RMS residual.
+- ``attn_aggr_ov``: aggregate gain whose attention addends skip RMSNorm.
+  Each row is the residual plus ``W_O W_V`` of that residual through every
+  later block. The last row is the residual alone.
 
 The last residual row has no later block. The average lenses reduce to the plain
 lens there. Aggregate gain is the residual alone. Aggregate no-gain uses the
 plain residual too, because an empty attention sum cannot be normalized.
-The library's layer 0 is the first block output, not the embedding.
+Aggregate RMS does not need that fallback. The library's layer 0 is the first
+block output, not the embedding.
 
 ``--chat_template`` (default) wraps the prompt when the tokenizer has a chat
 template. ``--no-chat_template`` tokenizes the raw prompt. ``--enable_thinking``
 (default) is passed only when that template is applied. ``--no-enable_thinking``
 asks Qwen-style templates to close an empty think block before the answer.
+``--no-generate`` keeps that tokenized prompt and runs the lenses on it,
+without sampling any tokens after the prompt. A failed lens is listed in
+``lens_errors`` in ``config.json``, and the other selected lenses still run.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import traceback
 from types import SimpleNamespace
 
 import matplotlib
@@ -76,19 +92,27 @@ from logit_lens_improved.run_logit_lens_improved import (
 LENS_REPO = "neuronpedia/jacobian-lens"
 LENS_REVISION = "qwen-n1000"
 LENS_CHOICES = (
-    "library",
+    "library_jacobian",
+    "library_logit",
     "logit",
     "attn_gain",
     "attn_nogain",
     "attn_aggr_gain",
     "attn_aggr_nogain",
+    "attn_aggr_rms",
+    "attn_aggr_ov",
 )
-# name -> (gain, aggregate). Aggregate sums attention outputs before one lens.
+# name -> (gain, aggregate, unit_rms, raw_ov).
+# Aggregate sums attention outputs before one lens.
+# unit_rms adds x / rms(x), with no learned gain, to that sum.
+# raw_ov skips the block RMSNorms, so each addend is W_O W_V x.
 ATTN_LENSES = {
-    "attn_gain": (True, False),
-    "attn_nogain": (False, False),
-    "attn_aggr_gain": (True, True),
-    "attn_aggr_nogain": (False, True),
+    "attn_gain": (True, False, False, False),
+    "attn_nogain": (False, False, False, False),
+    "attn_aggr_gain": (True, True, False, False),
+    "attn_aggr_nogain": (False, True, False, False),
+    "attn_aggr_rms": (False, True, True, False),
+    "attn_aggr_ov": (True, True, False, True),
 }
 _HF_MODEL_NAME = re.compile(r'^hf_model_name:\s*"([^"]+)"\s*$', re.MULTILINE)
 
@@ -139,8 +163,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         required=True,
         choices=LENS_CHOICES,
         help=(
-            "Up to six of: library, logit, attn_gain, attn_nogain, "
-            "attn_aggr_gain, attn_aggr_nogain."
+            "Up to nine of: library_jacobian, library_logit, logit, attn_gain, "
+            "attn_nogain, attn_aggr_gain, attn_aggr_nogain, attn_aggr_rms, "
+            "attn_aggr_ov."
         ),
     )
     parser.add_argument(
@@ -157,6 +182,15 @@ def _build_arg_parser() -> argparse.ArgumentParser:
             "On the library interactive pages, keep emoji, punctuation, and other "
             "non-letter tokens in the displayed top-k (default: on). "
             "--no-show_all_tokens restricts that list to letter-or-digit tokens."
+        ),
+    )
+    parser.add_argument(
+        "--generate",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Sample a continuation after the prompt (default: on). "
+            "--no-generate runs the lenses on the tokenized prompt alone."
         ),
     )
     parser.add_argument("--max_new_tokens", type=int, default=50)
@@ -180,7 +214,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         )
     if len(set(args.lenses)) != len(args.lenses):
         raise ValueError(f"--lenses values must be unique, got {args.lenses}.")
-    if args.max_new_tokens < 1:
+    if args.generate and args.max_new_tokens < 1:
         raise ValueError("--max_new_tokens must be >= 1.")
     if args.top_k < 1:
         raise ValueError("--top_k must be >= 1.")
@@ -272,6 +306,7 @@ def _generate(
     *,
     use_chat_template: bool,
     enable_thinking: bool,
+    generate: bool,
 ):
     input_ids = _input_ids_from_prompt(
         tokenizer,
@@ -280,7 +315,10 @@ def _generate(
         use_chat_template=use_chat_template,
         enable_thinking=enable_thinking,
     )
-    prompt_len = int(input_ids.shape[1])
+    prompt_ids = input_ids[0].detach().to("cpu")
+    prompt_len = int(prompt_ids.shape[0])
+    if not generate:
+        return prompt_ids, prompt_ids, prompt_len
     with torch.no_grad():
         sequences = model.generate(
             input_ids,
@@ -293,7 +331,7 @@ def _generate(
         raise RuntimeError(
             f"Generation is shorter than the prompt ({full_ids.shape[0]} < {prompt_len})."
         )
-    return input_ids[0].detach().to("cpu"), full_ids, prompt_len
+    return prompt_ids, full_ids, prompt_len
 
 
 def _stack_hidden_states(hidden_states) -> np.ndarray:
@@ -597,6 +635,35 @@ def _logit_topk_positions(
     return top_ids.reshape(n_pos, n_rows, top_k), top_vals.reshape(n_pos, n_rows, top_k)
 
 
+def _unit_rms(hidden: torch.Tensor, norm_eps: float) -> torch.Tensor:
+    """RMSNorm of ``hidden`` ``[N, H]`` with no learned gain."""
+    inv_rms = torch.rsqrt(hidden.pow(2).mean(dim=-1, keepdim=True) + norm_eps)
+    return hidden * inv_rms
+
+
+def _l2_rows(hidden: torch.Tensor) -> np.ndarray:
+    return (
+        torch.linalg.vector_norm(hidden, ord=2, dim=-1)
+        .detach()
+        .cpu()
+        .numpy()
+        .astype(np.float32, copy=False)
+    )
+
+
+@dataclass
+class _PromptMagnitudes:
+    """L2 norms at the last prompt token. Attention rows are ``[block, source]``."""
+
+    residual_l2: np.ndarray
+    unit_l2: np.ndarray | None
+    normed_attn_l2: np.ndarray | None
+    raw_attn_l2: np.ndarray | None
+    prenorm_l2: np.ndarray
+    postnorm_l2: np.ndarray
+    final_norm_l2: float
+
+
 def _ultimate_topk_positions(
     lens_model,
     hidden: np.ndarray,
@@ -604,22 +671,38 @@ def _ultimate_topk_positions(
     top_k: int,
     device: torch.device,
     params: dict,
-    specs: Sequence[tuple[bool, bool]],
-) -> dict[tuple[bool, bool], tuple[np.ndarray, np.ndarray]]:
-    """Ultimate top-k for each ``(gain, aggregate)`` setting.
+    specs: Sequence[tuple[bool, bool, bool, bool]],
+    magnitude_index: int,
+) -> tuple[dict[tuple[bool, bool, bool, bool], tuple[np.ndarray, np.ndarray]], _PromptMagnitudes]:
+    """Ultimate top-k for each ``(gain, aggregate, unit_rms, raw_ov)`` setting.
 
-    Each block's attention output is computed once. Aggregate modes sum those
-    outputs in residual space and run one final-norm lens. Gain on includes the
-    source residual once; gain off reads the attention sum, and a row with no
-    later block uses the plain residual. Other modes softmax each read and
-    average those distributions with the plain lens. Full softmaxes are dropped
-    after each position.
+    Each block's normalized attention output is computed once. Aggregate modes
+    sum those outputs in residual space and run one final-norm lens. Gain on
+    includes the source residual once; gain off reads the attention sum, and a
+    row with no later block uses the plain residual. ``unit_rms`` adds
+    ``x / rms(x)`` to that sum, including the last row. ``raw_ov`` sums
+    ``W_O W_V x`` instead, with no block RMSNorm, then adds the residual.
+    Other modes softmax each read and average those distributions with the
+    plain lens. Full softmaxes are dropped after each position.
     """
     if not specs:
         raise ValueError("Pass at least one attention-lens setting.")
-    requested = tuple(dict.fromkeys((bool(gain), bool(aggregate)) for gain, aggregate in specs))
-    average_gains = tuple(dict.fromkeys(gain for gain, aggregate in requested if not aggregate))
-    aggregate_gains = tuple(dict.fromkeys(gain for gain, aggregate in requested if aggregate))
+    if not 0 <= magnitude_index < len(positions):
+        raise ValueError(f"magnitude_index {magnitude_index} is outside {len(positions)} positions.")
+    requested = tuple(
+        dict.fromkeys(
+            (bool(gain), bool(aggregate), bool(unit_rms), bool(raw_ov))
+            for gain, aggregate, unit_rms, raw_ov in specs
+        )
+    )
+    average_gains = tuple(
+        dict.fromkeys(gain for gain, aggregate, _unit, raw_ov in requested if not aggregate)
+    )
+    normed_aggregate = tuple(spec for spec in requested if spec[1] and not spec[3])
+    raw_aggregate = tuple(spec for spec in requested if spec[3])
+    need_normed = any(not raw_ov for *_rest, raw_ov in requested)
+    need_raw = bool(raw_aggregate)
+    need_unit = any(unit_rms for _gain, _aggregate, unit_rms, _raw in requested)
     n_rows = int(hidden.shape[0])
     n_blocks = int(params["n_blocks"])
     if n_rows != n_blocks + 1:
@@ -635,10 +718,20 @@ def _ultimate_topk_positions(
         )
         for spec in requested
     }
+    magnitudes = _PromptMagnitudes(
+        residual_l2=np.zeros(n_rows, dtype=np.float32),
+        unit_l2=np.zeros(n_rows, dtype=np.float32) if need_unit else None,
+        normed_attn_l2=np.full((n_blocks, n_rows), np.nan, dtype=np.float32) if need_normed else None,
+        raw_attn_l2=np.full((n_blocks, n_rows), np.nan, dtype=np.float32) if need_raw else None,
+        prenorm_l2=np.full(n_blocks, np.nan, dtype=np.float32),
+        postnorm_l2=np.full(n_blocks, np.nan, dtype=np.float32),
+        final_norm_l2=float(torch.linalg.vector_norm(params["norm_weight"], ord=2)),
+    )
     apply_norm_plain = torch.ones(n_rows, dtype=torch.bool, device=device)
     apply_norm_plain[-1] = False
     for out_idx, pos in enumerate(positions):
         hidden_t = torch.as_tensor(hidden[:, pos, :], dtype=torch.float32, device=device)
+        record = out_idx == magnitude_index
         with torch.no_grad():
             totals: dict[bool, torch.Tensor] = {}
             count: torch.Tensor | None = None
@@ -655,44 +748,77 @@ def _ultimate_topk_positions(
                 totals = {gain: plain.clone() for gain in average_gains}
                 del plain
                 count = torch.ones(n_rows, dtype=torch.float32, device=device)
-            attn_sum = torch.zeros_like(hidden_t) if aggregate_gains else None
+            attn_sum = torch.zeros_like(hidden_t) if normed_aggregate else None
+            raw_sum = torch.zeros_like(hidden_t) if raw_aggregate else None
+            if record:
+                magnitudes.residual_l2 = _l2_rows(hidden_t)
             for block_idx, layer in enumerate(lens_model.layers):
                 block = _ov_block(layer, block_idx, params, device)
                 try:
                     n_src = block_idx + 1
                     sources = hidden_t[:n_src]
-                    attn_out = apply_attn_ov(sources, block, arch)
-                    if attn_sum is not None:
-                        attn_sum[:n_src] = attn_sum[:n_src] + attn_out
-                    if count is not None:
-                        for gain in average_gains:
-                            lens_input = sources + attn_out if gain else attn_out
-                            ov_probs = _probs_from_hidden(
-                                lens_input,
-                                w_u=params["w_u"],
-                                b_u=params["b_u"],
-                                norm_weight=params["norm_weight"],
-                                norm_eps=params["norm_eps"],
-                                softcap=params["softcap"],
-                                apply_norm=True,
+                    if need_normed:
+                        attn_out = apply_attn_ov(sources, block, arch)
+                        if attn_sum is not None:
+                            attn_sum[:n_src] = attn_sum[:n_src] + attn_out
+                        if count is not None:
+                            for gain in average_gains:
+                                lens_input = sources + attn_out if gain else attn_out
+                                ov_probs = _probs_from_hidden(
+                                    lens_input,
+                                    w_u=params["w_u"],
+                                    b_u=params["b_u"],
+                                    norm_weight=params["norm_weight"],
+                                    norm_eps=params["norm_eps"],
+                                    softcap=params["softcap"],
+                                    apply_norm=True,
+                                )
+                                totals[gain][:n_src] = totals[gain][:n_src] + ov_probs
+                                del lens_input, ov_probs
+                            count[:n_src] = count[:n_src] + 1
+                        if record and magnitudes.normed_attn_l2 is not None:
+                            magnitudes.normed_attn_l2[block_idx, :n_src] = _l2_rows(attn_out)
+                        del attn_out
+                    if need_raw:
+                        raw_out = apply_attn_ov(sources, block, arch, skip_rms=True)
+                        if raw_sum is not None:
+                            raw_sum[:n_src] = raw_sum[:n_src] + raw_out
+                        if record and magnitudes.raw_attn_l2 is not None:
+                            magnitudes.raw_attn_l2[block_idx, :n_src] = _l2_rows(raw_out)
+                        del raw_out
+                    if record:
+                        if hasattr(layer, "input_layernorm"):
+                            magnitudes.prenorm_l2[block_idx] = float(
+                                torch.linalg.vector_norm(
+                                    _norm_gamma(layer.input_layernorm, device), ord=2
+                                )
                             )
-                            totals[gain][:n_src] = totals[gain][:n_src] + ov_probs
-                            del lens_input, ov_probs
-                        count[:n_src] = count[:n_src] + 1
-                    del attn_out
+                        if hasattr(layer, "post_attention_layernorm"):
+                            magnitudes.postnorm_l2[block_idx] = float(
+                                torch.linalg.vector_norm(
+                                    _norm_gamma(layer.post_attention_layernorm, device), ord=2
+                                )
+                            )
                 finally:
                     del block
             if count is not None:
                 for gain in average_gains:
                     average = totals[gain] / count[:, None]
                     vals, ids = torch.topk(average, k=top_k, dim=-1)
-                    top_ids, top_vals = results[(gain, False)]
+                    top_ids, top_vals = results[(gain, False, False, False)]
                     top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
                     top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
                     del average, vals, ids
             if attn_sum is not None:
-                for gain in aggregate_gains:
-                    if gain:
+                unit = _unit_rms(hidden_t, float(params["norm_eps"])) if need_unit else None
+                if record and unit is not None and magnitudes.unit_l2 is not None:
+                    magnitudes.unit_l2 = _l2_rows(unit)
+                for gain, _aggregate, unit_rms, raw_ov in normed_aggregate:
+                    if unit_rms:
+                        if unit is None:
+                            raise RuntimeError("The unit-RMS residual was not computed.")
+                        lens_input = attn_sum + unit
+                    elif gain:
                         lens_input = hidden_t + attn_sum
                     else:
                         lens_input = attn_sum.clone()
@@ -707,15 +833,35 @@ def _ultimate_topk_positions(
                         apply_norm=apply_norm_plain,
                     )
                     vals, ids = torch.topk(probs, k=top_k, dim=-1)
-                    top_ids, top_vals = results[(gain, True)]
+                    top_ids, top_vals = results[(gain, True, unit_rms, raw_ov)]
                     top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
                     top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
                     del lens_input, probs, vals, ids
-                del attn_sum
+                del attn_sum, unit
+            if raw_sum is not None:
+                for gain, _aggregate, unit_rms, raw_ov in raw_aggregate:
+                    if not gain:
+                        raise RuntimeError("raw_ov is only defined as a gain aggregate.")
+                    lens_input = hidden_t + raw_sum
+                    probs = _probs_from_hidden(
+                        lens_input,
+                        w_u=params["w_u"],
+                        b_u=params["b_u"],
+                        norm_weight=params["norm_weight"],
+                        norm_eps=params["norm_eps"],
+                        softcap=params["softcap"],
+                        apply_norm=apply_norm_plain,
+                    )
+                    vals, ids = torch.topk(probs, k=top_k, dim=-1)
+                    top_ids, top_vals = results[(gain, True, unit_rms, raw_ov)]
+                    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
+                    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
+                    del lens_input, probs, vals, ids
+                del raw_sum
         del hidden_t, totals, count
         if device.type == "cuda":
             torch.cuda.empty_cache()
-    return results
+    return results, magnitudes
 
 
 def _slice_from_topk(
@@ -826,6 +972,122 @@ def _own_table_payload(
     }
 
 
+def _save_magnitude_png(
+    path: Path,
+    row_labels: Sequence[str],
+    lens_name: str,
+    *,
+    gain: bool,
+    unit_rms: bool,
+    raw_ov: bool,
+    magnitudes: _PromptMagnitudes,
+) -> None:
+    """Triangular L2 table. Attention cells stack activation, pre-norm, then post-norm."""
+    n_rows = len(row_labels)
+    show_none = gain or unit_rms
+    attn_l2 = magnitudes.raw_attn_l2 if raw_ov else magnitudes.normed_attn_l2
+    if attn_l2 is None:
+        raise RuntimeError(f"{lens_name} has no attention-output magnitudes.")
+    n_blocks = int(attn_l2.shape[0])
+    if (
+        int(attn_l2.shape[1]) != n_rows
+        or len(magnitudes.prenorm_l2) != n_blocks
+        or len(magnitudes.postnorm_l2) != n_blocks
+    ):
+        raise RuntimeError(f"{lens_name} magnitude shape does not match {n_rows} rows.")
+    has_pre = bool(np.isfinite(magnitudes.prenorm_l2).any())
+    has_post = bool(np.isfinite(magnitudes.postnorm_l2).any())
+    column_labels = [*(["None"] if show_none else []), *[f"attn_{j}" for j in range(n_blocks)]]
+    header = ["Layer", *column_labels]
+    cell_text: list[list[str]] = []
+    for row_idx, row_label in enumerate(row_labels):
+        rendered = [row_label]
+        if show_none:
+            if unit_rms:
+                if magnitudes.unit_l2 is None:
+                    raise RuntimeError(f"{lens_name} has no unit-RMS magnitudes.")
+                activation = float(magnitudes.unit_l2[row_idx])
+            else:
+                activation = float(magnitudes.residual_l2[row_idx])
+            rendered.append(f"{activation:.3g}\n{magnitudes.final_norm_l2:.3g}")
+        for block_idx in range(n_blocks):
+            if block_idx < row_idx:
+                rendered.append("")
+                continue
+            lines = [f"{float(attn_l2[block_idx, row_idx]):.3g}"]
+            pre = float(magnitudes.prenorm_l2[block_idx])
+            post = float(magnitudes.postnorm_l2[block_idx])
+            if np.isfinite(pre):
+                lines.append(f"{pre:.3g}")
+            if np.isfinite(post):
+                lines.append(f"{post:.3g}")
+            rendered.append("\n".join(lines))
+        cell_text.append(rendered)
+
+    attn_lines = ["activation norm"]
+    if has_pre:
+        attn_lines.append("pre-norm weight")
+    if has_post:
+        attn_lines.append("post-norm weight")
+    legend_lines = ["Attention cells, top to bottom:"]
+    legend_lines.extend(f"{index}. {label}" for index, label in enumerate(attn_lines, start=1))
+    if show_none:
+        legend_lines.append("None column, second line: final-norm weight")
+    legend = "\n".join(legend_lines)
+    n_cell_lines = 1 + int(has_pre) + int(has_post)
+
+    n_cols = len(header)
+    fig_w = max(12.0, 0.72 * n_cols + 2.0)
+    fig_h = max(6.0, (0.42 + 0.12 * n_cell_lines) * (n_rows + 1) + 1.8)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+    ax.axis("off")
+    ax.set_title(
+        f"{lens_name} magnitudes at the last prompt token",
+        fontsize=11,
+        pad=12,
+    )
+    table = ax.table(
+        cellText=cell_text,
+        colLabels=header,
+        loc="center",
+        cellLoc="center",
+        colLoc="center",
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(7 if n_cols <= 40 else 5)
+    if hasattr(table, "auto_set_column_width"):
+        table.auto_set_column_width(list(range(n_cols)))
+    table.scale(1.0, 1.15 + 0.45 * n_cell_lines)
+    for col in range(n_cols):
+        table[(0, col)].set_facecolor((0.85, 0.9, 1.0, 1.0))
+        table[(0, col)].set_text_props(weight="bold")
+    _disable_table_mathtext(table)
+    fig.text(
+        0.01,
+        0.01,
+        legend,
+        ha="left",
+        va="bottom",
+        fontsize=8,
+        bbox={"boxstyle": "round", "facecolor": "white", "edgecolor": "0.6", "alpha": 0.95},
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fig.tight_layout(rect=(0.0, 0.08, 1.0, 1.0))
+    fig.savefig(path, dpi=150, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Wrote {path}")
+
+
+def _lens_failure(names: str, exc: Exception) -> str:
+    """Print ``exc`` and return ``"{Type}: {message}"`` for ``config.json``."""
+    message = f"{type(exc).__name__}: {exc}"
+    print(f"Lens failed ({names}): {message}")
+    traceback.print_exc()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    return message
+
+
 def _run_own_lenses(
     args: argparse.Namespace,
     lens_model,
@@ -836,135 +1098,224 @@ def _run_own_lenses(
     device: torch.device,
     table_dir: Path,
     page_dir: Path,
-) -> None:
-    hidden = _forward_hidden(lens_model._hf_model, full_ids, device)
-    n_rows, seq_len, _hidden_dim = hidden.shape
-    if seq_len != int(full_ids.shape[0]):
-        raise RuntimeError(
-            f"Hidden sequence length {seq_len} != generated length {int(full_ids.shape[0])}."
-        )
-    prompt_pos = prompt_len - 1
-    params = _readout_params(lens_model, device)
-    if n_rows != params["n_blocks"] + 1:
-        raise RuntimeError(
-            f"output_hidden_states has {n_rows} rows; expected {params['n_blocks'] + 1} "
-            "(embedding, each block, and the post-norm final state as the last row)."
-        )
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    selected = set(args.lenses)
+    chosen = [name for name in ATTN_LENSES if name in selected]
+    own_names = (["logit"] if "logit" in selected else []) + chosen
+    try:
+        hidden = _forward_hidden(lens_model._hf_model, full_ids, device)
+        n_rows, seq_len, _hidden_dim = hidden.shape
+        if seq_len != int(full_ids.shape[0]):
+            raise RuntimeError(
+                f"Hidden sequence length {seq_len} != generated length {int(full_ids.shape[0])}."
+            )
+        prompt_pos = prompt_len - 1
+        params = _readout_params(lens_model, device)
+        if n_rows != params["n_blocks"] + 1:
+            raise RuntimeError(
+                f"output_hidden_states has {n_rows} rows; expected {params['n_blocks'] + 1} "
+                "(embedding, each block, and the post-norm final state as the last row)."
+            )
+    except Exception as exc:
+        message = _lens_failure(", ".join(own_names), exc)
+        for name in own_names:
+            errors[name] = message
+        return errors
     positions = list(range(seq_len)) if args.interactive else [prompt_pos]
     labels = [_residual_row_label(row, n_rows) for row in range(n_rows)]
-    selected = set(args.lenses)
 
     if "logit" in selected:
-        top_ids, top_vals = _logit_topk_positions(hidden, positions, args.top_k, device, params)
-        local = positions.index(prompt_pos)
-        _write_table_pair(
-            table_dir,
-            "logit_last_prompt",
-            tokenizer,
-            labels,
-            top_ids[local],
-            top_vals[local],
-            _own_table_payload(
-                "logit",
-                tokenizer,
-                labels,
-                top_ids[local],
-                top_vals[local],
-                prompt_pos,
-                n_rows,
-                {},
-            ),
-        )
-        if args.interactive:
-            _write_page(
-                page_dir / "logit.html",
-                _slice_from_topk(tokenizer, full_ids.tolist(), top_ids, top_vals, int(params["w_u"].shape[0])),
-                full_text,
-                title="Project logit lens",
-                description=OWN_INDEXING,
-            )
-
-    chosen = [name for name in ATTN_LENSES if name in selected]
-    if chosen:
-        computed = _ultimate_topk_positions(
-            lens_model,
-            hidden,
-            positions,
-            args.top_k,
-            device,
-            params,
-            [ATTN_LENSES[name] for name in chosen],
-        )
-        local = positions.index(prompt_pos)
-        vocab_size = int(params["w_u"].shape[0])
-        for name in chosen:
-            gain, aggregate = ATTN_LENSES[name]
-            top_ids, top_vals = computed[(gain, aggregate)]
-            if aggregate and gain:
-                stem = "attn_ultimate_aggr_gain_last_prompt"
-                page_name = "attn_ultimate_aggr_gain.html"
-                title = "Project ultimate attention lens (aggregate, gain)"
-                note = (
-                    "ultimate=True, gain=True, and aggregate=True. Each row sums every later "
-                    "attention read (pre-norm, V, repeat KV heads, O, optional Gemma "
-                    "post-attention norm) onto the source residual, then applies one "
-                    "final-norm logit lens. The last row has no later block."
-                )
-            elif aggregate:
-                stem = "attn_ultimate_aggr_nogain_last_prompt"
-                page_name = "attn_ultimate_aggr_nogain.html"
-                title = "Project ultimate attention lens (aggregate, no gain)"
-                note = (
-                    "ultimate=True, gain=False, and aggregate=True. Each row sums every later "
-                    "attention output and applies one final-norm logit lens. The last row has "
-                    "no later block, so it uses the plain residual."
-                )
-            elif gain:
-                stem = "attn_ultimate_gain_last_prompt"
-                page_name = "attn_ultimate_gain.html"
-                title = "Project ultimate attention lens (gain)"
-                note = (
-                    "ultimate=True, gain=True, and aggregate=False. Each row averages the plain "
-                    "logit lens with every later attention read of that residual (pre-norm, V, "
-                    "repeat KV heads, O, optional Gemma post-attention norm, then the residual "
-                    "plus that output). The last row has no later block."
-                )
-            else:
-                stem = "attn_ultimate_nogain_last_prompt"
-                page_name = "attn_ultimate_nogain.html"
-                title = "Project ultimate attention lens (no gain)"
-                note = (
-                    "ultimate=True, gain=False, and aggregate=False. Each row averages the plain "
-                    "logit lens with every later attention read of that residual (pre-norm, V, "
-                    "repeat KV heads, O, optional Gemma post-attention norm, then the attention "
-                    "output alone). The last row has no later block."
-                )
+        try:
+            top_ids, top_vals = _logit_topk_positions(hidden, positions, args.top_k, device, params)
+            local = positions.index(prompt_pos)
             _write_table_pair(
                 table_dir,
-                stem,
+                "logit_last_prompt",
                 tokenizer,
                 labels,
                 top_ids[local],
                 top_vals[local],
                 _own_table_payload(
-                    name,
+                    "logit",
                     tokenizer,
                     labels,
                     top_ids[local],
                     top_vals[local],
                     prompt_pos,
                     n_rows,
-                    {"ultimate": True, "gain": gain, "aggregate": aggregate, "note": note},
+                    {},
                 ),
             )
             if args.interactive:
                 _write_page(
-                    page_dir / page_name,
-                    _slice_from_topk(tokenizer, full_ids.tolist(), top_ids, top_vals, vocab_size),
+                    page_dir / "logit.html",
+                    _slice_from_topk(tokenizer, full_ids.tolist(), top_ids, top_vals, int(params["w_u"].shape[0])),
                     full_text,
-                    title=title,
-                    description=OWN_INDEXING + " " + note,
+                    title="Project logit lens",
+                    description=OWN_INDEXING,
                 )
+        except Exception as exc:
+            errors["logit"] = _lens_failure("logit", exc)
+
+    if chosen:
+        local = positions.index(prompt_pos)
+        try:
+            computed, magnitudes = _ultimate_topk_positions(
+                lens_model,
+                hidden,
+                positions,
+                args.top_k,
+                device,
+                params,
+                [ATTN_LENSES[name] for name in chosen],
+                magnitude_index=local,
+            )
+        except Exception as exc:
+            message = _lens_failure(", ".join(chosen), exc)
+            for name in chosen:
+                errors[name] = message
+        else:
+            vocab_size = int(params["w_u"].shape[0])
+            magnitude_dir = table_dir.parent / "magnitudes"
+            for name in chosen:
+                try:
+                    _emit_attn_lens(
+                        name,
+                        computed,
+                        magnitudes,
+                        local=local,
+                        labels=labels,
+                        tokenizer=tokenizer,
+                        full_ids=full_ids,
+                        full_text=full_text,
+                        prompt_pos=prompt_pos,
+                        n_rows=n_rows,
+                        vocab_size=vocab_size,
+                        interactive=bool(args.interactive),
+                        table_dir=table_dir,
+                        page_dir=page_dir,
+                        magnitude_dir=magnitude_dir,
+                    )
+                except Exception as exc:
+                    errors[name] = _lens_failure(name, exc)
+    return errors
+
+
+def _emit_attn_lens(
+    name: str,
+    computed: dict,
+    magnitudes,
+    *,
+    local: int,
+    labels: Sequence[str],
+    tokenizer,
+    full_ids: torch.Tensor,
+    full_text: str,
+    prompt_pos: int,
+    n_rows: int,
+    vocab_size: int,
+    interactive: bool,
+    table_dir: Path,
+    page_dir: Path,
+    magnitude_dir: Path,
+) -> None:
+    gain, aggregate, unit_rms, raw_ov = ATTN_LENSES[name]
+    top_ids, top_vals = computed[(gain, aggregate, unit_rms, raw_ov)]
+    if raw_ov:
+        stem = "attn_ultimate_aggr_ov_last_prompt"
+        page_name = "attn_ultimate_aggr_ov.html"
+        title = "Project ultimate attention lens (aggregate, raw OV)"
+        note = (
+            "ultimate=True, gain=True, aggregate=True, and raw_ov=True. Each row adds "
+            "W_O W_V of that residual through every later block, with no block RMSNorm, "
+            "onto the source residual, then applies one final-norm logit lens. The last "
+            "row has no later block, so it is the residual alone."
+        )
+    elif unit_rms:
+        stem = "attn_ultimate_aggr_rms_last_prompt"
+        page_name = "attn_ultimate_aggr_rms.html"
+        title = "Project ultimate attention lens (aggregate, unit RMS)"
+        note = (
+            "ultimate=True, gain=False, aggregate=True, and unit_rms=True. Each row "
+            "sums every later attention output and adds the residual divided by its "
+            "RMS, with no learned gain, then applies one final-norm logit lens. The "
+            "last row has no later block, so it is only that unit-RMS residual."
+        )
+    elif aggregate and gain:
+        stem = "attn_ultimate_aggr_gain_last_prompt"
+        page_name = "attn_ultimate_aggr_gain.html"
+        title = "Project ultimate attention lens (aggregate, gain)"
+        note = (
+            "ultimate=True, gain=True, and aggregate=True. Each row sums every later "
+            "attention read (pre-norm, V, repeat KV heads, O, optional Gemma "
+            "post-attention norm) onto the source residual, then applies one "
+            "final-norm logit lens. The last row has no later block."
+        )
+    elif aggregate:
+        stem = "attn_ultimate_aggr_nogain_last_prompt"
+        page_name = "attn_ultimate_aggr_nogain.html"
+        title = "Project ultimate attention lens (aggregate, no gain)"
+        note = (
+            "ultimate=True, gain=False, and aggregate=True. Each row sums every later "
+            "attention output and applies one final-norm logit lens. The last row has "
+            "no later block, so it uses the plain residual."
+        )
+    elif gain:
+        stem = "attn_ultimate_gain_last_prompt"
+        page_name = "attn_ultimate_gain.html"
+        title = "Project ultimate attention lens (gain)"
+        note = (
+            "ultimate=True, gain=True, and aggregate=False. Each row averages the plain "
+            "logit lens with every later attention read of that residual (pre-norm, V, "
+            "repeat KV heads, O, optional Gemma post-attention norm, then the residual "
+            "plus that output). The last row has no later block."
+        )
+    else:
+        stem = "attn_ultimate_nogain_last_prompt"
+        page_name = "attn_ultimate_nogain.html"
+        title = "Project ultimate attention lens (no gain)"
+        note = (
+            "ultimate=True, gain=False, and aggregate=False. Each row averages the plain "
+            "logit lens with every later attention read of that residual (pre-norm, V, "
+            "repeat KV heads, O, optional Gemma post-attention norm, then the attention "
+            "output alone). The last row has no later block."
+        )
+    _write_table_pair(
+        table_dir,
+        stem,
+        tokenizer,
+        labels,
+        top_ids[local],
+        top_vals[local],
+        _own_table_payload(
+            name,
+            tokenizer,
+            labels,
+            top_ids[local],
+            top_vals[local],
+            prompt_pos,
+            n_rows,
+            {"ultimate": True, "gain": gain, "aggregate": aggregate, "unit_rms": unit_rms, "raw_ov": raw_ov, "note": note},
+        ),
+    )
+    if interactive:
+        _write_page(
+            page_dir / page_name,
+            _slice_from_topk(tokenizer, full_ids.tolist(), top_ids, top_vals, vocab_size),
+            full_text,
+            title=title,
+            description=OWN_INDEXING + " " + note,
+        )
+    _save_magnitude_png(
+        magnitude_dir / f"{name}.png",
+        labels,
+        name,
+        gain=gain,
+        unit_rms=unit_rms,
+        raw_ov=raw_ov,
+        magnitudes=magnitudes,
+    )
 
 
 def _last_prompt_index(lens_model, prompt_text: str, full_text: str, max_seq_len: int, fallback: int) -> int:
@@ -1062,67 +1413,90 @@ def _run_library(
     table_dir: Path,
     page_dir: Path,
     lens_filename: str,
-) -> None:
-    max_seq_len = max(int(full_ids.shape[0]) + 32, 512)
-    lens = jlens.JacobianLens.from_pretrained(
-        LENS_REPO, filename=lens_filename, revision=LENS_REVISION
-    )
-    prompt_pos = _last_prompt_index(
-        lens_model, prompt_text, full_text, max_seq_len, fallback=prompt_len - 1
-    )
-    encoded = lens_model.encode(full_text, max_length=max_seq_len)[0].tolist()
-    if encoded != full_ids.tolist():
-        print(
-            "Library encode of the decoded generation differs from the generated token ids "
-            f"({len(encoded)} vs {int(full_ids.shape[0])} tokens). "
-            "compute_slice lenses the decoded text, as requested."
+    *,
+    run_jacobian: bool,
+    run_logit: bool,
+) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    requested = []
+    if run_jacobian:
+        requested.append("library_jacobian")
+    if run_logit:
+        requested.append("library_logit")
+    try:
+        max_seq_len = max(int(full_ids.shape[0]) + 32, 512)
+        lens = jlens.JacobianLens.from_pretrained(
+            LENS_REPO, filename=lens_filename, revision=LENS_REVISION
         )
-    _library_logit_table(
-        lens, lens_model, tokenizer, full_text, prompt_pos, args.top_k, max_seq_len, table_dir
-    )
-    if not args.interactive:
-        return
-    logit_lens = _IdentityTransportLens(lens)
-    descriptions = {
-        "library_j_lens.html": (
-            "Jacobian lens. Layer i is block i, not the embedding. "
-            "The bottom fitted layer is transported with J = I and then final-normalized."
-        ),
-        "library_logit_lens.html": (
-            "Library logit lens (Jacobian transport disabled). "
-            "Layer i is block i, not the embedding. The unembed applies the final RMSNorm."
-        ),
-    }
+        prompt_pos = _last_prompt_index(
+            lens_model, prompt_text, full_text, max_seq_len, fallback=prompt_len - 1
+        )
+        encoded = lens_model.encode(full_text, max_length=max_seq_len)[0].tolist()
+        if encoded != full_ids.tolist():
+            print(
+                "Library encode of the decoded generation differs from the generated token ids "
+                f"({len(encoded)} vs {int(full_ids.shape[0])} tokens). "
+                "compute_slice lenses the decoded text, as requested."
+            )
+    except Exception as exc:
+        message = _lens_failure(", ".join(requested), exc)
+        for name in requested:
+            errors[name] = message
+        return errors
     mask_display = not args.show_all_tokens
-    slices = {
-        "library_j_lens.html": compute_slice(
-            lens_model,
-            lens,
-            full_text,
-            top_n=args.top_k,
-            max_seq_len=max_seq_len,
-            mask_display=mask_display,
-        ),
-        "library_logit_lens.html": compute_slice(
-            lens_model,
-            logit_lens,
-            full_text,
-            top_n=args.top_k,
-            max_seq_len=max_seq_len,
-            mask_display=mask_display,
-        ),
-    }
-    for name, slice_data in slices.items():
-        _write_page(
-            page_dir / name,
-            slice_data,
-            full_text,
-            title=name.removesuffix(".html").replace("_", " "),
-            description=descriptions[name],
-        )
+    if run_jacobian and args.interactive:
+        try:
+            slice_data = compute_slice(
+                lens_model,
+                lens,
+                full_text,
+                top_n=args.top_k,
+                max_seq_len=max_seq_len,
+                mask_display=mask_display,
+            )
+            _write_page(
+                page_dir / "library_j_lens.html",
+                slice_data,
+                full_text,
+                title="library j lens",
+                description=(
+                    "Jacobian lens. Layer i is block i, not the embedding. "
+                    "The bottom fitted layer is transported with J = I and then final-normalized."
+                ),
+            )
+        except Exception as exc:
+            errors["library_jacobian"] = _lens_failure("library_jacobian", exc)
+    if run_logit:
+        try:
+            _library_logit_table(
+                lens, lens_model, tokenizer, full_text, prompt_pos, args.top_k, max_seq_len, table_dir
+            )
+            if args.interactive:
+                slice_data = compute_slice(
+                    lens_model,
+                    _IdentityTransportLens(lens),
+                    full_text,
+                    top_n=args.top_k,
+                    max_seq_len=max_seq_len,
+                    mask_display=mask_display,
+                )
+                _write_page(
+                    page_dir / "library_logit_lens.html",
+                    slice_data,
+                    full_text,
+                    title="library logit lens",
+                    description=(
+                        "Library logit lens (Jacobian transport disabled). "
+                        "Layer i is block i, not the embedding. The unembed applies the final RMSNorm."
+                    ),
+                )
+        except Exception as exc:
+            errors["library_logit"] = _lens_failure("library_logit", exc)
+    return errors
 
 
 def main() -> None:
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
     args = _build_arg_parser().parse_args()
     _validate_args(args)
     device = torch.device(args.device)
@@ -1140,10 +1514,14 @@ def main() -> None:
         device,
         use_chat_template=bool(args.chat_template),
         enable_thinking=bool(args.enable_thinking),
+        generate=bool(args.generate),
     )
     prompt_text = tokenizer.decode(full_ids[:prompt_len], skip_special_tokens=False)
     full_text = tokenizer.decode(full_ids, skip_special_tokens=False)
-    print(f"Prompt tokens: {prompt_len}. Generated sequence: {int(full_ids.shape[0])}.")
+    if args.generate:
+        print(f"Prompt tokens: {prompt_len}. Generated sequence: {int(full_ids.shape[0])}.")
+    else:
+        print(f"Prompt tokens: {prompt_len}. No tokens were generated.")
 
     # Wrap after generation so add_bos_token does not change the chat-template ids.
     lens_model = jlens.from_hf(hf_model, tokenizer)
@@ -1153,25 +1531,35 @@ def main() -> None:
     (run_dir / "generation.txt").write_text(full_text, encoding="utf-8")
 
     selected = set(args.lenses)
+    lens_errors: dict[str, str] = {}
     if "logit" in selected or any(name in selected for name in ATTN_LENSES):
-        _run_own_lenses(
-            args, lens_model, tokenizer, full_ids, prompt_len, full_text, device, table_dir, page_dir
+        lens_errors.update(
+            _run_own_lenses(
+                args, lens_model, tokenizer, full_ids, prompt_len, full_text, device, table_dir, page_dir
+            )
         )
-    if "library" in selected:
-        _run_library(
-            args,
-            lens_model,
-            tokenizer,
-            prompt_text,
-            full_text,
-            full_ids,
-            prompt_len,
-            table_dir,
-            page_dir,
-            lens_filename,
+    run_jacobian = "library_jacobian" in selected
+    run_logit = "library_logit" in selected
+    if run_jacobian or run_logit:
+        lens_errors.update(
+            _run_library(
+                args,
+                lens_model,
+                tokenizer,
+                prompt_text,
+                full_text,
+                full_ids,
+                prompt_len,
+                table_dir,
+                page_dir,
+                lens_filename,
+                run_jacobian=run_jacobian,
+                run_logit=run_logit,
+            )
         )
 
     config = {
+        "timestamp": started_at,
         "model": args.model,
         "prompt": args.prompt,
         "lenses": list(args.lenses),
@@ -1179,6 +1567,7 @@ def main() -> None:
         "show_all_tokens": bool(args.show_all_tokens),
         "chat_template": bool(args.chat_template),
         "enable_thinking": bool(args.enable_thinking),
+        "generate": bool(args.generate),
         "max_new_tokens": args.max_new_tokens,
         "top_k": args.top_k,
         "device": args.device,
@@ -1191,9 +1580,13 @@ def main() -> None:
         "project_row_0": "embedding",
         "library_layer_0": "first block output",
         "final_row": "hidden_states[-1] already includes the final RMSNorm",
+        "lens_errors": lens_errors,
     }
     _write_json(run_dir / "config.json", config)
     print(f"Finished. Outputs written to: {run_dir}")
+    if lens_errors:
+        print(f"Lens errors: {', '.join(lens_errors)}")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
