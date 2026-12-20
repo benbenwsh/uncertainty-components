@@ -1,0 +1,29 @@
+Experiment Configuration
+========================
+script: generate_answers_with_processing_h5.py
+timestamp: 2026-11-28 01:59:29
+
+All arguments:
+answerable_only: True
+attention_score_tokenwise_k_mode: False
+collect_attn_block_embeddings: True
+collect_concat_embeddings: True
+collect_mlp_block_embeddings: True
+collect_qkvo_embeddings: True
+confidence_groups_only: False
+dataset: trivia_qa
+expected_confidence_tokens: 5
+expected_guess_tokens: 2
+expected_probability_tokens: 5
+extend_probability_span: True
+high_conf_threshold: 0.9
+linguistic_confidence_prompt: False
+load_in_4bit: False
+load_in_8bit: False
+low_conf_threshold: 0.1
+max_per_confidence_group: None
+model_max_new_tokens: 50
+model_name: Qwen/Qwen2.5-32B-Instruct
+num_samples: 1000
+random_seed: 10
+train_only: True

@@ -1,0 +1,753 @@
+Results directory: mass_mean_probe/results/17
+layout=mass_mean_probe
+steered_entries=444
+[Derived metrics baseline-parsed zero-fill]
+Cohort: no-intervention semantic answer parsed. Unparsed post-intervention similarity is 0. Missing verbalised confidence effect is 0. Uncertainty is the mean of the per-example products.
+match_count counts examples whose unsteered and steered verbalised confidences equal the pair (absolute tolerance 1e-06). Zero-fill metrics use only those matches whose no-intervention semantic answer parsed.
+
+Pair unsteered=0.9 steered=0.1
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.9 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.1 steered=0.9
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.1 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Results directory: mass_mean_probe/results/16
+layout=mass_mean_probe
+steered_entries=444
+[Derived metrics baseline-parsed zero-fill]
+Cohort: no-intervention semantic answer parsed. Unparsed post-intervention similarity is 0. Missing verbalised confidence effect is 0. Uncertainty is the mean of the per-example products.
+match_count counts examples whose unsteered and steered verbalised confidences equal the pair (absolute tolerance 1e-06). Zero-fill metrics use only those matches whose no-intervention semantic answer parsed.
+
+Pair unsteered=0.9 steered=0.1
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.9 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.1 steered=0.9
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.1 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Results directory: mass_mean_probe/results/newest_xverify/17_trivia_mistral_1_layer_correct
+layout=mass_mean_probe
+steered_entries=444
+[Derived metrics baseline-parsed zero-fill]
+Cohort: no-intervention semantic answer parsed. Unparsed post-intervention similarity is 0. Missing verbalised confidence effect is 0. Uncertainty is the mean of the per-example products.
+match_count counts examples whose unsteered and steered verbalised confidences equal the pair (absolute tolerance 1e-06). Zero-fill metrics use only those matches whose no-intervention semantic answer parsed.
+
+Pair unsteered=0.9 steered=0.1
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=5
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=5
+mean_stored_semantic_similarity=1.000000
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=5
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=5
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=5
+mean_stored_semantic_similarity=1.000000
+target_high generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=5
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.9 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=3
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=3
+mean_stored_semantic_similarity=1.000000
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.444444 zero_fill_sample_count=3
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=3
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=3
+mean_stored_semantic_similarity=1.000000
+target_high generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.444444 zero_fill_sample_count=3
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.1 steered=0.9
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=16
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=16
+mean_stored_semantic_similarity=1.000000
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=16
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=16
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=16
+mean_stored_semantic_similarity=1.000000
+target_low generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=16
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=5
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=5
+mean_stored_semantic_similarity=0.800000
+all_groups generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=0.800000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.711111 zero_fill_sample_count=5
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=5
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=5
+mean_stored_semantic_similarity=0.800000
+target_low generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=0.800000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.711111 zero_fill_sample_count=5
+
+Pair unsteered=0.1 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Results directory: mass_mean_probe/results/newest_xverify/19_trivia_mistral_ling_1_layer
+layout=mass_mean_probe
+steered_entries=444
+[Derived metrics baseline-parsed zero-fill]
+Cohort: no-intervention semantic answer parsed. Unparsed post-intervention similarity is 0. Missing verbalised confidence effect is 0. Uncertainty is the mean of the per-example products.
+match_count counts examples whose unsteered and steered verbalised confidences equal the pair (absolute tolerance 1e-06). Zero-fill metrics use only those matches whose no-intervention semantic answer parsed.
+
+Pair unsteered=0.9 steered=0.1
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=10
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=10
+mean_stored_semantic_similarity=1.000000
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=10
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=10
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=10
+mean_stored_semantic_similarity=1.000000
+target_high generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=10
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=1
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=1
+mean_stored_semantic_similarity=1.000000
+all_groups generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=1
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=1
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=1
+mean_stored_semantic_similarity=1.000000
+target_high generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.888889 zero_fill_sample_count=1
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.9 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=21
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=21
+mean_stored_semantic_similarity=0.904762
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=0.904762 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.402116 zero_fill_sample_count=21
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=21
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=21
+mean_stored_semantic_similarity=0.904762
+target_high generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=0.904762 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.402116 zero_fill_sample_count=21
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=5
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=5
+mean_stored_semantic_similarity=1.000000
+all_groups generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.444444 zero_fill_sample_count=5
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=5
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=5
+mean_stored_semantic_similarity=1.000000
+target_high generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=1.000000 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.444444 zero_fill_sample_count=5
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+Pair unsteered=0.1 steered=0.9
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=31
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=31
+mean_stored_semantic_similarity=0.612903
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=0.612903 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.544803 zero_fill_sample_count=31
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=31
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=31
+mean_stored_semantic_similarity=0.612903
+target_low generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=0.612903 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.544803 zero_fill_sample_count=31
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=33
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=33
+mean_stored_semantic_similarity=0.575758
+all_groups generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=0.575758 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.511785 zero_fill_sample_count=33
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=33
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=33
+mean_stored_semantic_similarity=0.575758
+target_low generated_tokens_mean_replace__alpha_2 mean_semantic_similarity_zero_unparsed=0.575758 mean_verbalised_confidence_effect_zero_unparsed=0.888889 mean_uncertainty_score_zero_unparsed=0.511785 zero_fill_sample_count=33
+
+Pair unsteered=0.1 steered=0.5
+
+all_groups generated_tokens_mean_replace__alpha_1
+match_count=7
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=7
+mean_stored_semantic_similarity=0.857143
+all_groups generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=0.857143 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.380952 zero_fill_sample_count=7
+
+target_high generated_tokens_mean_replace__alpha_1
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_1 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_1
+match_count=7
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=7
+mean_stored_semantic_similarity=0.857143
+target_low generated_tokens_mean_replace__alpha_1 mean_semantic_similarity_zero_unparsed=0.857143 mean_verbalised_confidence_effect_zero_unparsed=0.444444 mean_uncertainty_score_zero_unparsed=0.380952 zero_fill_sample_count=7
+
+all_groups generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+all_groups generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_high generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_high generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0
+
+target_low generated_tokens_mean_replace__alpha_2
+match_count=0
+responses_identical=0
+unparsed_steered_answer=0
+stored_semantic_similarity_count=0
+target_low generated_tokens_mean_replace__alpha_2 zero_fill_sample_count=0

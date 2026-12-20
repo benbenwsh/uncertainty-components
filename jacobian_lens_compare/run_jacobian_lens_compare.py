@@ -29,12 +29,24 @@ One generated continuation is read in the selected ways:
 - ``attn_aggr_ov``: aggregate gain whose attention addends skip RMSNorm.
   Each row is the residual plus ``W_O W_V`` of that residual through every
   later block. The last row is the residual alone.
+- ``attn_aggr_ov_frob``: the same residual plus each later ``W_O W_V`` of that
+  residual, with that matrix divided by its Frobenius norm and with no bias.
+  The last row is the residual alone.
+- ``attn_aggr_ov_frob_l2``: the same Frobenius-normalized addends, but the
+  residual addend is ``x / ||x||_2``. A zero residual stays zero. The OV
+  addends still multiply the original residual. The last row is that unit
+  residual alone.
+- ``attn_aggr_ov_frob_l2_rms``: the residual addend is ``x / ||x||_2``. Each
+  later addend is the Frobenius-normalized ``W_O W_V`` applied to ``x / rms(x)``,
+  with no learned gain and no bias. A zero residual stays zero. The last row is
+  that unit residual alone.
 
 The last residual row has no later block. The average lenses reduce to the plain
 lens there. Aggregate gain is the residual alone. Aggregate no-gain uses the
 plain residual too, because an empty attention sum cannot be normalized.
-Aggregate RMS does not need that fallback. The library's layer 0 is the first
-block output, not the embedding.
+Aggregate RMS does not need that fallback. The unit-L2 Frobenius lenses are the
+unit residual alone. The library's layer 0 is the first block output, not the
+embedding.
 
 ``--chat_template`` (default) wraps the prompt when the tokenizer has a chat
 template. ``--no-chat_template`` tokenizes the raw prompt. ``--enable_thinking``
@@ -101,18 +113,29 @@ LENS_CHOICES = (
     "attn_aggr_nogain",
     "attn_aggr_rms",
     "attn_aggr_ov",
+    "attn_aggr_ov_frob",
+    "attn_aggr_ov_frob_l2",
+    "attn_aggr_ov_frob_l2_rms",
 )
-# name -> (gain, aggregate, unit_rms, raw_ov).
+# name -> (gain, aggregate, unit_rms, raw_ov, ov_frob, residual_l2, ov_rms).
 # Aggregate sums attention outputs before one lens.
 # unit_rms adds x / rms(x), with no learned gain, to that sum.
 # raw_ov skips the block RMSNorms, so each addend is W_O W_V x.
-ATTN_LENSES = {
-    "attn_gain": (True, False, False, False),
-    "attn_nogain": (False, False, False, False),
-    "attn_aggr_gain": (True, True, False, False),
-    "attn_aggr_nogain": (False, True, False, False),
-    "attn_aggr_rms": (False, True, True, False),
-    "attn_aggr_ov": (True, True, False, True),
+# ov_frob divides the bias-free map by its Frobenius norm.
+# residual_l2 replaces the residual addend with x / ||x||_2.
+# ov_rms feeds x / rms(x), with no learned gain, into that Frobenius map.
+_AttnSpec = tuple[bool, bool, bool, bool, bool, bool, bool]
+_OV_FROB_CHUNK = 256
+ATTN_LENSES: dict[str, _AttnSpec] = {
+    "attn_gain": (True, False, False, False, False, False, False),
+    "attn_nogain": (False, False, False, False, False, False, False),
+    "attn_aggr_gain": (True, True, False, False, False, False, False),
+    "attn_aggr_nogain": (False, True, False, False, False, False, False),
+    "attn_aggr_rms": (False, True, True, False, False, False, False),
+    "attn_aggr_ov": (True, True, False, True, False, False, False),
+    "attn_aggr_ov_frob": (True, True, False, True, True, False, False),
+    "attn_aggr_ov_frob_l2": (True, True, False, True, True, True, False),
+    "attn_aggr_ov_frob_l2_rms": (True, True, False, True, True, True, True),
 }
 _HF_MODEL_NAME = re.compile(r'^hf_model_name:\s*"([^"]+)"\s*$', re.MULTILINE)
 
@@ -162,11 +185,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         nargs="+",
         required=True,
         choices=LENS_CHOICES,
-        help=(
-            "Up to nine of: library_jacobian, library_logit, logit, attn_gain, "
-            "attn_nogain, attn_aggr_gain, attn_aggr_nogain, attn_aggr_rms, "
-            "attn_aggr_ov."
-        ),
+        help=f"Up to {len(LENS_CHOICES)} of: {', '.join(LENS_CHOICES)}.",
     )
     parser.add_argument(
         "--interactive",
@@ -489,6 +508,31 @@ def _ov_block(layer, layer_idx: int, params: dict, device: torch.device) -> Attn
     )
 
 
+def _expanded_v_weight(block: AttnOVBlock, arch) -> torch.Tensor:
+    """V weight with KV heads repeated to query heads. Shape ``[n_query * head_dim, H]``."""
+    n_rep = arch.n_query_heads // arch.n_kv_heads
+    if n_rep == 1:
+        return block.v_weight
+    expanded = block.v_weight.view(arch.n_kv_heads, arch.head_dim, -1)
+    expanded = expanded.repeat_interleave(n_rep, dim=0)
+    return expanded.reshape(arch.n_query_heads * arch.head_dim, -1)
+
+
+def _ov_frobenius(block: AttnOVBlock, arch) -> torch.Tensor:
+    """Frobenius norm of ``W_O @ W_V`` after the grouped-query head repeat.
+
+    Column chunks avoid storing the full hidden-by-hidden matrix. The scalar
+    matches ``apply_attn_ov(..., skip_rms=True, skip_bias=True)``.
+    """
+    expanded_v = _expanded_v_weight(block, arch)
+    hidden = int(expanded_v.shape[1])
+    acc = torch.zeros((), dtype=expanded_v.dtype, device=expanded_v.device)
+    for start in range(0, hidden, _OV_FROB_CHUNK):
+        columns = expanded_v[:, start : start + _OV_FROB_CHUNK]
+        acc = acc + torch.matmul(block.o_weight, columns).square().sum()
+    return torch.sqrt(acc)
+
+
 def _residual_row_label(row: int, n_rows: int) -> str:
     if row == 0:
         return "row_0_embedding"
@@ -641,6 +685,12 @@ def _unit_rms(hidden: torch.Tensor, norm_eps: float) -> torch.Tensor:
     return hidden * inv_rms
 
 
+def _unit_l2(hidden: torch.Tensor) -> torch.Tensor:
+    """Scale each row of ``hidden`` ``[N, H]`` to L2 norm 1. A zero row stays zero."""
+    norms = torch.linalg.vector_norm(hidden, ord=2, dim=-1, keepdim=True)
+    return torch.where(norms > 0, hidden / norms, hidden)
+
+
 def _l2_rows(hidden: torch.Tensor) -> np.ndarray:
     return (
         torch.linalg.vector_norm(hidden, ord=2, dim=-1)
@@ -657,11 +707,43 @@ class _PromptMagnitudes:
 
     residual_l2: np.ndarray
     unit_l2: np.ndarray | None
+    residual_unit_l2: np.ndarray | None
     normed_attn_l2: np.ndarray | None
     raw_attn_l2: np.ndarray | None
+    frob_attn_l2: np.ndarray | None
+    frob_rms_attn_l2: np.ndarray | None
     prenorm_l2: np.ndarray
     postnorm_l2: np.ndarray
     final_norm_l2: float
+
+
+def _lens_probs(
+    lens_input: torch.Tensor,
+    params: dict,
+    apply_norm: bool | torch.Tensor,
+) -> torch.Tensor:
+    return _probs_from_hidden(
+        lens_input,
+        w_u=params["w_u"],
+        b_u=params["b_u"],
+        norm_weight=params["norm_weight"],
+        norm_eps=params["norm_eps"],
+        softcap=params["softcap"],
+        apply_norm=apply_norm,
+    )
+
+
+def _store_topk(
+    results: dict[_AttnSpec, tuple[np.ndarray, np.ndarray]],
+    spec: _AttnSpec,
+    out_idx: int,
+    probs: torch.Tensor,
+    top_k: int,
+) -> None:
+    vals, ids = torch.topk(probs, k=top_k, dim=-1)
+    top_ids, top_vals = results[spec]
+    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
+    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
 
 
 def _ultimate_topk_positions(
@@ -671,10 +753,10 @@ def _ultimate_topk_positions(
     top_k: int,
     device: torch.device,
     params: dict,
-    specs: Sequence[tuple[bool, bool, bool, bool]],
+    specs: Sequence[_AttnSpec],
     magnitude_index: int,
-) -> tuple[dict[tuple[bool, bool, bool, bool], tuple[np.ndarray, np.ndarray]], _PromptMagnitudes]:
-    """Ultimate top-k for each ``(gain, aggregate, unit_rms, raw_ov)`` setting.
+) -> tuple[dict[_AttnSpec, tuple[np.ndarray, np.ndarray]], _PromptMagnitudes]:
+    """Ultimate top-k for each attention-lens flag tuple.
 
     Each block's normalized attention output is computed once. Aggregate modes
     sum those outputs in residual space and run one final-norm lens. Gain on
@@ -682,6 +764,9 @@ def _ultimate_topk_positions(
     row with no later block uses the plain residual. ``unit_rms`` adds
     ``x / rms(x)`` to that sum, including the last row. ``raw_ov`` sums
     ``W_O W_V x`` instead, with no block RMSNorm, then adds the residual.
+    ``ov_frob`` sums the bias-free map divided by its Frobenius norm.
+    ``residual_l2`` replaces the residual addend with ``x / ||x||_2``.
+    ``ov_rms`` feeds ``x / rms(x)`` into that Frobenius map.
     Other modes softmax each read and average those distributions with the
     plain lens. Full softmaxes are dropped after each position.
     """
@@ -691,18 +776,35 @@ def _ultimate_topk_positions(
         raise ValueError(f"magnitude_index {magnitude_index} is outside {len(positions)} positions.")
     requested = tuple(
         dict.fromkeys(
-            (bool(gain), bool(aggregate), bool(unit_rms), bool(raw_ov))
-            for gain, aggregate, unit_rms, raw_ov in specs
+            (
+                bool(gain),
+                bool(aggregate),
+                bool(unit_rms),
+                bool(raw_ov),
+                bool(ov_frob),
+                bool(residual_l2),
+                bool(ov_rms),
+            )
+            for gain, aggregate, unit_rms, raw_ov, ov_frob, residual_l2, ov_rms in specs
         )
     )
     average_gains = tuple(
-        dict.fromkeys(gain for gain, aggregate, _unit, raw_ov in requested if not aggregate)
+        dict.fromkeys(
+            gain
+            for gain, aggregate, _unit, _raw, _frob, _l2, _rms in requested
+            if not aggregate
+        )
     )
-    normed_aggregate = tuple(spec for spec in requested if spec[1] and not spec[3])
-    raw_aggregate = tuple(spec for spec in requested if spec[3])
-    need_normed = any(not raw_ov for *_rest, raw_ov in requested)
+    normed_aggregate = tuple(spec for spec in requested if spec[1] and not spec[3] and not spec[4])
+    raw_aggregate = tuple(spec for spec in requested if spec[3] and not spec[4])
+    frob_aggregate = tuple(spec for spec in requested if spec[4] and not spec[6])
+    frob_rms_aggregate = tuple(spec for spec in requested if spec[6])
+    need_normed = any(not spec[3] and not spec[4] for spec in requested)
     need_raw = bool(raw_aggregate)
-    need_unit = any(unit_rms for _gain, _aggregate, unit_rms, _raw in requested)
+    need_frob = bool(frob_aggregate)
+    need_frob_rms = bool(frob_rms_aggregate)
+    need_unit = any(spec[2] for spec in requested)
+    need_residual_l2 = any(spec[5] or spec[6] for spec in requested)
     n_rows = int(hidden.shape[0])
     n_blocks = int(params["n_blocks"])
     if n_rows != n_blocks + 1:
@@ -711,7 +813,7 @@ def _ultimate_topk_positions(
             f"last row post-norm), got {n_rows}."
         )
     arch = _attention_arch(lens_model, params)
-    results = {
+    results: dict[_AttnSpec, tuple[np.ndarray, np.ndarray]] = {
         spec: (
             np.zeros((len(positions), n_rows, top_k), dtype=np.int64),
             np.zeros((len(positions), n_rows, top_k), dtype=np.float32),
@@ -721,14 +823,18 @@ def _ultimate_topk_positions(
     magnitudes = _PromptMagnitudes(
         residual_l2=np.zeros(n_rows, dtype=np.float32),
         unit_l2=np.zeros(n_rows, dtype=np.float32) if need_unit else None,
+        residual_unit_l2=np.zeros(n_rows, dtype=np.float32) if need_residual_l2 else None,
         normed_attn_l2=np.full((n_blocks, n_rows), np.nan, dtype=np.float32) if need_normed else None,
         raw_attn_l2=np.full((n_blocks, n_rows), np.nan, dtype=np.float32) if need_raw else None,
+        frob_attn_l2=np.full((n_blocks, n_rows), np.nan, dtype=np.float32) if need_frob else None,
+        frob_rms_attn_l2=np.full((n_blocks, n_rows), np.nan, dtype=np.float32) if need_frob_rms else None,
         prenorm_l2=np.full(n_blocks, np.nan, dtype=np.float32),
         postnorm_l2=np.full(n_blocks, np.nan, dtype=np.float32),
         final_norm_l2=float(torch.linalg.vector_norm(params["norm_weight"], ord=2)),
     )
     apply_norm_plain = torch.ones(n_rows, dtype=torch.bool, device=device)
     apply_norm_plain[-1] = False
+    frob_norms: list[torch.Tensor | None] = [None] * n_blocks
     for out_idx, pos in enumerate(positions):
         hidden_t = torch.as_tensor(hidden[:, pos, :], dtype=torch.float32, device=device)
         record = out_idx == magnitude_index
@@ -736,20 +842,17 @@ def _ultimate_topk_positions(
             totals: dict[bool, torch.Tensor] = {}
             count: torch.Tensor | None = None
             if average_gains:
-                plain = _probs_from_hidden(
-                    hidden_t,
-                    w_u=params["w_u"],
-                    b_u=params["b_u"],
-                    norm_weight=params["norm_weight"],
-                    norm_eps=params["norm_eps"],
-                    softcap=params["softcap"],
-                    apply_norm=apply_norm_plain,
-                )
+                plain = _lens_probs(hidden_t, params, apply_norm_plain)
                 totals = {gain: plain.clone() for gain in average_gains}
                 del plain
                 count = torch.ones(n_rows, dtype=torch.float32, device=device)
             attn_sum = torch.zeros_like(hidden_t) if normed_aggregate else None
             raw_sum = torch.zeros_like(hidden_t) if raw_aggregate else None
+            frob_sum = torch.zeros_like(hidden_t) if frob_aggregate else None
+            frob_rms_sum = torch.zeros_like(hidden_t) if frob_rms_aggregate else None
+            rms_hidden = (
+                _unit_rms(hidden_t, float(params["norm_eps"])) if need_frob_rms else None
+            )
             if record:
                 magnitudes.residual_l2 = _l2_rows(hidden_t)
             for block_idx, layer in enumerate(lens_model.layers):
@@ -764,15 +867,7 @@ def _ultimate_topk_positions(
                         if count is not None:
                             for gain in average_gains:
                                 lens_input = sources + attn_out if gain else attn_out
-                                ov_probs = _probs_from_hidden(
-                                    lens_input,
-                                    w_u=params["w_u"],
-                                    b_u=params["b_u"],
-                                    norm_weight=params["norm_weight"],
-                                    norm_eps=params["norm_eps"],
-                                    softcap=params["softcap"],
-                                    apply_norm=True,
-                                )
+                                ov_probs = _lens_probs(lens_input, params, True)
                                 totals[gain][:n_src] = totals[gain][:n_src] + ov_probs
                                 del lens_input, ov_probs
                             count[:n_src] = count[:n_src] + 1
@@ -786,6 +881,33 @@ def _ultimate_topk_positions(
                         if record and magnitudes.raw_attn_l2 is not None:
                             magnitudes.raw_attn_l2[block_idx, :n_src] = _l2_rows(raw_out)
                         del raw_out
+                    if need_frob or need_frob_rms:
+                        if frob_norms[block_idx] is None:
+                            frob_norms[block_idx] = _ov_frobenius(block, arch)
+                        denom = frob_norms[block_idx]
+                        if denom is None:
+                            raise RuntimeError(f"Block {block_idx} has no cached OV Frobenius norm.")
+                        scale = denom.clamp_min(torch.finfo(sources.dtype).tiny)
+                        if need_frob:
+                            linear = apply_attn_ov(sources, block, arch, skip_rms=True, skip_bias=True)
+                            scaled = linear / scale
+                            if frob_sum is not None:
+                                frob_sum[:n_src] = frob_sum[:n_src] + scaled
+                            if record and magnitudes.frob_attn_l2 is not None:
+                                magnitudes.frob_attn_l2[block_idx, :n_src] = _l2_rows(scaled)
+                            del linear, scaled
+                        if need_frob_rms:
+                            if rms_hidden is None:
+                                raise RuntimeError("The unit-RMS residual was not computed.")
+                            linear = apply_attn_ov(
+                                rms_hidden[:n_src], block, arch, skip_rms=True, skip_bias=True
+                            )
+                            scaled = linear / scale
+                            if frob_rms_sum is not None:
+                                frob_rms_sum[:n_src] = frob_rms_sum[:n_src] + scaled
+                            if record and magnitudes.frob_rms_attn_l2 is not None:
+                                magnitudes.frob_rms_attn_l2[block_idx, :n_src] = _l2_rows(scaled)
+                            del linear, scaled
                     if record:
                         if hasattr(layer, "input_layernorm"):
                             magnitudes.prenorm_l2[block_idx] = float(
@@ -804,16 +926,20 @@ def _ultimate_topk_positions(
             if count is not None:
                 for gain in average_gains:
                     average = totals[gain] / count[:, None]
-                    vals, ids = torch.topk(average, k=top_k, dim=-1)
-                    top_ids, top_vals = results[(gain, False, False, False)]
-                    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
-                    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
-                    del average, vals, ids
+                    _store_topk(
+                        results,
+                        (gain, False, False, False, False, False, False),
+                        out_idx,
+                        average,
+                        top_k,
+                    )
+                    del average
             if attn_sum is not None:
                 unit = _unit_rms(hidden_t, float(params["norm_eps"])) if need_unit else None
                 if record and unit is not None and magnitudes.unit_l2 is not None:
                     magnitudes.unit_l2 = _l2_rows(unit)
-                for gain, _aggregate, unit_rms, raw_ov in normed_aggregate:
+                for spec in normed_aggregate:
+                    gain, _aggregate, unit_rms, _raw_ov, _ov_frob, _residual_l2, _ov_rms = spec
                     if unit_rms:
                         if unit is None:
                             raise RuntimeError("The unit-RMS residual was not computed.")
@@ -823,41 +949,55 @@ def _ultimate_topk_positions(
                     else:
                         lens_input = attn_sum.clone()
                         lens_input[n_blocks:] = hidden_t[n_blocks:]
-                    probs = _probs_from_hidden(
-                        lens_input,
-                        w_u=params["w_u"],
-                        b_u=params["b_u"],
-                        norm_weight=params["norm_weight"],
-                        norm_eps=params["norm_eps"],
-                        softcap=params["softcap"],
-                        apply_norm=apply_norm_plain,
-                    )
-                    vals, ids = torch.topk(probs, k=top_k, dim=-1)
-                    top_ids, top_vals = results[(gain, True, unit_rms, raw_ov)]
-                    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
-                    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
-                    del lens_input, probs, vals, ids
+                    probs = _lens_probs(lens_input, params, apply_norm_plain)
+                    _store_topk(results, spec, out_idx, probs, top_k)
+                    del lens_input, probs
                 del attn_sum, unit
             if raw_sum is not None:
-                for gain, _aggregate, unit_rms, raw_ov in raw_aggregate:
-                    if not gain:
+                for spec in raw_aggregate:
+                    if not spec[0]:
                         raise RuntimeError("raw_ov is only defined as a gain aggregate.")
                     lens_input = hidden_t + raw_sum
-                    probs = _probs_from_hidden(
-                        lens_input,
-                        w_u=params["w_u"],
-                        b_u=params["b_u"],
-                        norm_weight=params["norm_weight"],
-                        norm_eps=params["norm_eps"],
-                        softcap=params["softcap"],
-                        apply_norm=apply_norm_plain,
-                    )
-                    vals, ids = torch.topk(probs, k=top_k, dim=-1)
-                    top_ids, top_vals = results[(gain, True, unit_rms, raw_ov)]
-                    top_ids[out_idx] = ids.detach().cpu().numpy().astype(np.int64, copy=False)
-                    top_vals[out_idx] = vals.detach().cpu().numpy().astype(np.float32, copy=False)
-                    del lens_input, probs, vals, ids
+                    probs = _lens_probs(lens_input, params, apply_norm_plain)
+                    _store_topk(results, spec, out_idx, probs, top_k)
+                    del lens_input, probs
                 del raw_sum
+            if frob_sum is not None:
+                unit_residual = _unit_l2(hidden_t) if need_residual_l2 else None
+                if record and unit_residual is not None and magnitudes.residual_unit_l2 is not None:
+                    magnitudes.residual_unit_l2 = _l2_rows(unit_residual)
+                for spec in frob_aggregate:
+                    gain, _aggregate, _spec_unit_rms, _raw_ov, ov_frob, residual_l2, ov_rms = spec
+                    if not gain or not ov_frob or ov_rms:
+                        raise RuntimeError("ov_frob is only defined as a gain aggregate.")
+                    if residual_l2:
+                        if unit_residual is None:
+                            raise RuntimeError("The unit-L2 residual was not computed.")
+                        base = unit_residual
+                    else:
+                        base = hidden_t
+                    lens_input = base + frob_sum
+                    probs = _lens_probs(lens_input, params, apply_norm_plain)
+                    _store_topk(results, spec, out_idx, probs, top_k)
+                    del lens_input, probs
+                del frob_sum, unit_residual
+            if frob_rms_sum is not None:
+                unit_residual = _unit_l2(hidden_t) if need_residual_l2 else None
+                if record and unit_residual is not None and magnitudes.residual_unit_l2 is not None:
+                    magnitudes.residual_unit_l2 = _l2_rows(unit_residual)
+                for spec in frob_rms_aggregate:
+                    gain, _aggregate, _spec_unit_rms, _raw_ov, ov_frob, residual_l2, ov_rms = spec
+                    if not gain or not ov_frob or not ov_rms or not residual_l2:
+                        raise RuntimeError(
+                            "ov_rms is only defined as a gain aggregate with a unit-L2 residual."
+                        )
+                    if unit_residual is None:
+                        raise RuntimeError("The unit-L2 residual was not computed.")
+                    lens_input = unit_residual + frob_rms_sum
+                    probs = _lens_probs(lens_input, params, apply_norm_plain)
+                    _store_topk(results, spec, out_idx, probs, top_k)
+                    del lens_input, probs
+                del frob_rms_sum, unit_residual, rms_hidden
         del hidden_t, totals, count
         if device.type == "cuda":
             torch.cuda.empty_cache()
@@ -980,12 +1120,22 @@ def _save_magnitude_png(
     gain: bool,
     unit_rms: bool,
     raw_ov: bool,
+    ov_frob: bool,
+    residual_l2: bool,
+    ov_rms: bool,
     magnitudes: _PromptMagnitudes,
 ) -> None:
     """Triangular L2 table. Attention cells stack activation, pre-norm, then post-norm."""
     n_rows = len(row_labels)
-    show_none = gain or unit_rms
-    attn_l2 = magnitudes.raw_attn_l2 if raw_ov else magnitudes.normed_attn_l2
+    show_none = gain or unit_rms or residual_l2
+    if ov_rms:
+        attn_l2 = magnitudes.frob_rms_attn_l2
+    elif ov_frob:
+        attn_l2 = magnitudes.frob_attn_l2
+    elif raw_ov:
+        attn_l2 = magnitudes.raw_attn_l2
+    else:
+        attn_l2 = magnitudes.normed_attn_l2
     if attn_l2 is None:
         raise RuntimeError(f"{lens_name} has no attention-output magnitudes.")
     n_blocks = int(attn_l2.shape[0])
@@ -1003,7 +1153,11 @@ def _save_magnitude_png(
     for row_idx, row_label in enumerate(row_labels):
         rendered = [row_label]
         if show_none:
-            if unit_rms:
+            if residual_l2:
+                if magnitudes.residual_unit_l2 is None:
+                    raise RuntimeError(f"{lens_name} has no unit-L2 residual magnitudes.")
+                activation = float(magnitudes.residual_unit_l2[row_idx])
+            elif unit_rms:
                 if magnitudes.unit_l2 is None:
                     raise RuntimeError(f"{lens_name} has no unit-RMS magnitudes.")
                 activation = float(magnitudes.unit_l2[row_idx])
@@ -1220,9 +1374,46 @@ def _emit_attn_lens(
     page_dir: Path,
     magnitude_dir: Path,
 ) -> None:
-    gain, aggregate, unit_rms, raw_ov = ATTN_LENSES[name]
-    top_ids, top_vals = computed[(gain, aggregate, unit_rms, raw_ov)]
-    if raw_ov:
+    gain, aggregate, unit_rms, raw_ov, ov_frob, residual_l2, ov_rms = ATTN_LENSES[name]
+    top_ids, top_vals = computed[(gain, aggregate, unit_rms, raw_ov, ov_frob, residual_l2, ov_rms)]
+    if ov_rms:
+        stem = "attn_ultimate_aggr_ov_frob_l2_rms_last_prompt"
+        page_name = "attn_ultimate_aggr_ov_frob_l2_rms.html"
+        title = "Project ultimate attention lens (aggregate, Frobenius OV, unit residual, unit RMS)"
+        note = (
+            "ultimate=True, gain=True, aggregate=True, raw_ov=True, ov_frob=True, "
+            "residual_l2=True, and ov_rms=True. Each row adds W_O W_V of the residual "
+            "divided by its RMS, with no learned gain, through every later block. That "
+            "matrix is divided by its Frobenius norm, and bias and the block RMSNorms "
+            "are left out. The residual addend is x divided by its L2 norm. A zero "
+            "residual stays zero. One final-norm logit lens is applied. The last row "
+            "has no later block, so it is only that unit residual."
+        )
+    elif ov_frob and residual_l2:
+        stem = "attn_ultimate_aggr_ov_frob_l2_last_prompt"
+        page_name = "attn_ultimate_aggr_ov_frob_l2.html"
+        title = "Project ultimate attention lens (aggregate, Frobenius OV, unit residual)"
+        note = (
+            "ultimate=True, gain=True, aggregate=True, raw_ov=True, ov_frob=True, "
+            "and residual_l2=True. Each row adds W_O W_V of that residual through every "
+            "later block, with no block RMSNorm and no bias, after dividing that matrix "
+            "by its Frobenius norm. The residual addend is x divided by its L2 norm. "
+            "A zero residual stays zero. The OV addends still multiply the original "
+            "residual. One final-norm logit lens is applied. The last row has no later "
+            "block, so it is only that unit residual."
+        )
+    elif ov_frob:
+        stem = "attn_ultimate_aggr_ov_frob_last_prompt"
+        page_name = "attn_ultimate_aggr_ov_frob.html"
+        title = "Project ultimate attention lens (aggregate, Frobenius OV)"
+        note = (
+            "ultimate=True, gain=True, aggregate=True, raw_ov=True, and ov_frob=True. "
+            "Each row adds W_O W_V of that residual through every later block, with no "
+            "block RMSNorm and no bias, after dividing that matrix by its Frobenius "
+            "norm, onto the source residual, then applies one final-norm logit lens. "
+            "The last row has no later block, so it is the residual alone."
+        )
+    elif raw_ov:
         stem = "attn_ultimate_aggr_ov_last_prompt"
         page_name = "attn_ultimate_aggr_ov.html"
         title = "Project ultimate attention lens (aggregate, raw OV)"
@@ -1296,7 +1487,17 @@ def _emit_attn_lens(
             top_vals[local],
             prompt_pos,
             n_rows,
-            {"ultimate": True, "gain": gain, "aggregate": aggregate, "unit_rms": unit_rms, "raw_ov": raw_ov, "note": note},
+            {
+                "ultimate": True,
+                "gain": gain,
+                "aggregate": aggregate,
+                "unit_rms": unit_rms,
+                "raw_ov": raw_ov,
+                "ov_frob": ov_frob,
+                "residual_l2": residual_l2,
+                "ov_rms": ov_rms,
+                "note": note,
+            },
         ),
     )
     if interactive:
@@ -1314,6 +1515,9 @@ def _emit_attn_lens(
         gain=gain,
         unit_rms=unit_rms,
         raw_ov=raw_ov,
+        ov_frob=ov_frob,
+        residual_l2=residual_l2,
+        ov_rms=ov_rms,
         magnitudes=magnitudes,
     )
 

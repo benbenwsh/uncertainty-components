@@ -33,21 +33,37 @@ uptime
 #   --extend_probability_span \
 #   --train_only
 
+# python3 ./ans_gen/generate_answers_with_processing_h5.py \
+#   --model_name mistralai/Mistral-7B-Instruct-v0.1 \
+#   --dataset trivia_qa \
+#   --num_samples 7500 \
+#   --answerable_only \
+#   --collect_attn_block_embeddings \
+#   --collect_mlp_block_embeddings \
+#   --collect_qkvo_embeddings \
+#   --collect_concat_embeddings \
+#   --expected_guess_tokens 5 \
+#   --expected_probability_tokens 7 \
+#   --expected_confidence_tokens 5 \
+#   --low_conf_threshold 0.1 \
+#   --high_conf_threshold 0.9 \
+#   --max_per_confidence_group 500 \
+#   --confidence_groups_only \
+#   --extend_probability_span \
+#   --train_only
+
 python3 ./ans_gen/generate_answers_with_processing_h5.py \
-  --model_name mistralai/Mistral-7B-Instruct-v0.1 \
+  --model_name Qwen/Qwen2.5-32B-Instruct \
   --dataset trivia_qa \
-  --num_samples 7500 \
+  --num_samples 1000 \
   --answerable_only \
   --collect_attn_block_embeddings \
   --collect_mlp_block_embeddings \
   --collect_qkvo_embeddings \
   --collect_concat_embeddings \
-  --expected_guess_tokens 5 \
-  --expected_probability_tokens 7 \
-  --expected_confidence_tokens 5 \
+  --expected_guess_tokens 2 \
+  --expected_probability_tokens 5 \
   --low_conf_threshold 0.1 \
   --high_conf_threshold 0.9 \
-  --max_per_confidence_group 500 \
-  --confidence_groups_only \
   --extend_probability_span \
   --train_only

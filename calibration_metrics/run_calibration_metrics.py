@@ -3,7 +3,7 @@
 
 Generates greedy (temperature=0) Guess/Probability answers on the train split,
 parses answer + confidence, scores binary correctness via squad F1>=50, and
-writes summary.txt + details.json under calibration_metrics/results/<N>/.
+writes summary.txt + details.json under calibration_metrics/results/run_calibration_metrics/<N>/.
 """
 
 from __future__ import annotations
@@ -101,7 +101,11 @@ def setup_logger() -> None:
 
 
 def make_run_output_dir() -> str:
-    base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
+    base_dir = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "results",
+        "run_calibration_metrics",
+    )
     os.makedirs(base_dir, exist_ok=True)
     existing = [
         d

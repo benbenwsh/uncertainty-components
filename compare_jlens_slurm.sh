@@ -79,6 +79,22 @@ uptime
 # My scrap paper
 #   --model google/gemma-3-12b-it \
 # --prompt "The number of legs on the animal that spins webs is" \
+# PROMPT=$(cat <<'EOF'
+# Fact: The capital of Japan is Tokyo.
+# Fact: The currency used in the country shaped like a boot is
+# EOF
+# )
+# python3 ./jacobian_lens_compare/run_jacobian_lens_compare.py \
+#   --model google/gemma-3-12b-it \
+#   --prompt "$PROMPT" \
+#   --lenses library_jacobian logit attn_gain attn_nogain attn_aggr_gain attn_aggr_nogain attn_aggr_ov \
+#   --max_new_tokens 75 \
+#   --top_k 10 \
+#   --no-enable_thinking \
+#   --device cuda:0
+
+#   # --lenses library_jacobian logit attn_gain attn_aggr_gain attn_aggr_ov \
+
 PROMPT=$(cat <<'EOF'
 Fact: The capital of Japan is Tokyo.
 Fact: The currency used in the country shaped like a boot is
@@ -87,7 +103,7 @@ EOF
 python3 ./jacobian_lens_compare/run_jacobian_lens_compare.py \
   --model google/gemma-3-12b-it \
   --prompt "$PROMPT" \
-  --lenses library_jacobian logit attn_gain attn_nogain attn_aggr_gain attn_aggr_nogain attn_aggr_ov \
+  --lenses logit attn_aggr_ov_frob_l2_rms \
   --max_new_tokens 75 \
   --top_k 10 \
   --no-enable_thinking \
